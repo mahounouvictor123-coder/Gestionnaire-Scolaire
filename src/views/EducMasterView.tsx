@@ -8,9 +8,15 @@ import {
 import {
   getClassSection,
   getCleanStudentNames,
-  getStudentRepeaterStatus
+  getStudentRepeaterStatus,
+  mergeEducMasterConfigs
 } from '../lib/schoolUtils';
 import { calculateClassRanks } from '../lib/gradingUtils';
+import {
+  buildEducMasterClassWorkbookData,
+  downloadEducMasterClassNotesExcel,
+  EducMasterClassWorkbookData
+} from '../lib/educMasterExcelExport';
 import {
   Globe,
   ExternalLink,
@@ -28,7 +34,9 @@ import {
   BookOpen,
   GraduationCap,
   Link2,
-  History
+  History,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 
 interface EducMasterViewProps {
@@ -119,7 +127,7 @@ export const EducMasterView: React.FC<EducMasterViewProps> = ({ onNavigate }) =>
   } = useApp();
 
   const savedConfig: EducMasterConfig = useMemo(() => {
-    const src = settings.educMaster || currentSchool?.educMaster;
+    const src = mergeEducMasterConfigs(currentSchool?.educMaster, settings.educMaster);
     return {
       primaire: {
         portalUrl: src?.primaire?.portalUrl || '',
@@ -168,8 +176,10 @@ export const EducMasterView: React.FC<EducMasterViewProps> = ({ onNavigate }) =>
   const [customLinkError, setCustomLinkError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [confirmClearLogs, setConfirmClearLogs] = useState(false);
+  const [previewClassId, setPreviewClassId] = useState<string | null>(null);
+  const [previewSheetIndex, setPreviewSheetIndex] = useState<number>(0);
 
-  // Synchronize drafts when active school or cloud settings change
+  // Synchronize drafts when active school or cloud EducMaster links change
   useEffect(() => {
     setPrimaireUrl(savedConfig.primaire.portalUrl);
     setPrimaireCode(savedConfig.primaire.schoolCode || '');
@@ -183,7 +193,19 @@ export const EducMasterView: React.FC<EducMasterViewProps> = ({ onNavigate }) =>
 
     setPrimaireError(null);
     setCollegeError(null);
-  }, [currentSchool?.id, savedConfig]);
+  }, [
+    currentSchool?.id,
+    savedConfig.primaire.portalUrl,
+    savedConfig.primaire.schoolCode,
+    savedConfig.primaire.accountEmail,
+    savedConfig.primaire.notes,
+    savedConfig.primaire.updatedAt,
+    savedConfig.college.portalUrl,
+    savedConfig.college.schoolCode,
+    savedConfig.college.accountEmail,
+    savedConfig.college.notes,
+    savedConfig.college.updatedAt
+  ]);
 
   const showFeedback = (type: 'success' | 'error' | 'info', message: string) => {
     setFeedback({ type, message });
@@ -305,8 +327,8 @@ export const EducMasterView: React.FC<EducMasterViewProps> = ({ onNavigate }) =>
     showFeedback(
       'success',
       cycle === 'PRIMAIRE'
-        ? 'Lien EducMaster Primaire enregistré pour cet établissement.'
-        : 'Lien EducMaster Collège enregistré pour cet établissement.'
+        ? 'Lien EducMaster Primaire figé et synchronisé pour le Directeur, le Censeur et la Secrétaire.'
+        : 'Lien EducMaster Collège figé et synchronisé pour le Directeur, le Censeur et la Secrétaire.'
     );
   };
 
@@ -344,7 +366,7 @@ export const EducMasterView: React.FC<EducMasterViewProps> = ({ onNavigate }) =>
     setPrimaireUrl(primCheck.url);
     setCollegeUrl(colCheck.url);
     persistEducMasterConfig(nextConfig);
-    showFeedback('success', 'Les liens EducMaster Primaire et Collège ont été enregistrés.');
+    showFeedback('success', 'Les liens EducMaster Primaire et Collège sont figés et synchronisés sur tous les postes (Directeur, Censeur, Secrétaire).');
   };
 
   const handlePasteFromClipboard = async (target: 'PRIMAIRE' | 'COLLEGE' | 'CUSTOM') => {
@@ -458,7 +480,47 @@ export const EducMasterView: React.FC<EducMasterViewProps> = ({ onNavigate }) =>
 
   useEffect(() => {
     setExportClassId('ALL');
+    setPreviewClassId(null);
+    setPreviewSheetIndex(0);
   }, [exportCycle]);
+
+  const activeBulletinTemplate = currentSchool?.bulletinTemplate || settings.bulletinTemplate;
+
+  // Données Excel multi-feuilles par classe, reliées en direct au bulletin de chaque élève
+  const classExcelWorkbooks: EducMasterClassWorkbookData[] = useMemo(() => {
+    const classesToProcess = selectedExportClasses.length > 0 ? selectedExportClasses : activeExportClasses;
+    return classesToProcess
+      .map(cls =>
+        buildEducMasterClassWorkbookData({
+          schoolClass: cls,
+          students,
+          grades,
+          subjects,
+          trimester: exportTrimester,
+          academicYear: settings.academicYear || '2025-2026',
+          bulletinTemplate: activeBulletinTemplate
+        })
+      )
+      .filter(wb => wb.studentsCount > 0);
+  }, [
+    selectedExportClasses,
+    activeExportClasses,
+    students,
+    grades,
+    subjects,
+    exportTrimester,
+    settings.academicYear,
+    activeBulletinTemplate
+  ]);
+
+  const activePreviewWorkbook = useMemo(() => {
+    if (!previewClassId) return null;
+    return classExcelWorkbooks.find(wb => wb.schoolClass.id === previewClassId) || classExcelWorkbooks[0] || null;
+  }, [previewClassId, classExcelWorkbooks]);
+
+  useEffect(() => {
+    setPreviewSheetIndex(0);
+  }, [previewClassId, exportTrimester, exportClassId]);
 
   const schoolSlug = (settings.schoolName || currentSchool?.name || 'Ecole')
     .normalize('NFD')
@@ -533,82 +595,76 @@ export const EducMasterView: React.FC<EducMasterViewProps> = ({ onNavigate }) =>
     );
   };
 
-  const handleExportTrimesterGradesCsv = () => {
-    if (selectedExportStudents.length === 0) {
-      showFeedback('error', 'Aucun élève dans cette sélection pour exporter les moyennes.');
+  const handleExportTrimesterNotesExcel = (specificClassId?: string) => {
+    const targetWorkbooks = specificClassId
+      ? classExcelWorkbooks.filter(wb => wb.schoolClass.id === specificClassId)
+      : classExcelWorkbooks;
+
+    if (targetWorkbooks.length === 0) {
+      showFeedback('error', 'Aucun élève inscrit dans cette sélection pour générer le fichier Excel EducMaster.');
       return;
     }
 
-    const headers = [
-      'Matricule EducMaster',
-      'Nom',
-      'Prénoms',
-      'Sexe',
-      'Classe',
-      'Trimestre',
-      'Moyenne Générale (/20)',
-      'Rang',
-      'Mention',
-      'Appréciation'
-    ];
+    const schoolNameForFile = settings.schoolName || currentSchool?.name || 'Ecole';
+    const academicYearForFile = settings.academicYear || '2025-2026';
 
-    const rows: (string | number)[][] = [];
-    const classesToProcess = selectedExportClasses.length > 0 ? selectedExportClasses : activeExportClasses;
-
-    classesToProcess.forEach(cls => {
-      const clsStudents = selectedExportStudents.filter(s => s.classId === cls.id);
-      if (clsStudents.length === 0) return;
-
-      const summary = calculateClassRanks(
-        clsStudents,
+    if (targetWorkbooks.length === 1) {
+      const target = targetWorkbooks[0];
+      const result = downloadEducMasterClassNotesExcel({
+        schoolClass: target.schoolClass,
+        students,
         grades,
         subjects,
-        exportTrimester,
-        settings.bulletinTemplate,
-        cls
-      );
-
-      summary.rankings.forEach(r => {
-        const clean = getCleanStudentNames(r.student);
-        rows.push([
-          r.student.registrationNumber || '',
-          clean.lastName.toUpperCase(),
-          clean.firstName,
-          r.student.gender,
-          cls.name,
-          `Trimestre ${exportTrimester}`,
-          r.overallAverage.toFixed(2),
-          r.rank,
-          r.mention,
-          r.generalAppreciation
-        ]);
+        trimester: exportTrimester,
+        academicYear: academicYearForFile,
+        schoolName: schoolNameForFile,
+        bulletinTemplate: activeBulletinTemplate
       });
-    });
 
-    if (rows.length === 0) {
-      showFeedback('error', 'Aucune donnée de classement disponible pour les classes sélectionnées.');
+      appendTransmissionLog({
+        cycle: exportCycle,
+        reportType: 'NOTES_TRIMESTRE',
+        trimester: exportTrimester,
+        className: `${target.schoolClass.name} (${result.sheetsCount} matières)`,
+        recordCount: result.studentsCount
+      });
+
+      showFeedback(
+        'success',
+        `Fichier Excel EducMaster « ${result.filename} » téléchargé (${result.studentsCount} élève${result.studentsCount > 1 ? 's' : ''} · ${result.sheetsCount} feuille${result.sheetsCount > 1 ? 's' : ''} matière${result.sheetsCount > 1 ? 's' : ''} reliées aux bulletins).`
+      );
       return;
     }
 
-    const cycleTag = exportCycle === 'PRIMAIRE' ? 'Primaire' : 'College';
-    const fileName = `EducMaster_Moyennes_T${exportTrimester}_${cycleTag}_${schoolSlug}_${settings.academicYear}.csv`;
-    downloadCsvFile(fileName, headers, rows);
-
-    const targetClassLabel =
-      exportClassId === 'ALL'
-        ? `Toutes les classes (${classesToProcess.length})`
-        : classes.find(c => c.id === exportClassId)?.name || exportClassId;
+    // Export d'un fichier Excel (.xlsx) distinct pour chaque classe du cycle (1 feuille par matière en bas)
+    let totalStudentsExported = 0;
+    targetWorkbooks.forEach((wbData, idx) => {
+      totalStudentsExported += wbData.studentsCount;
+      setTimeout(() => {
+        downloadEducMasterClassNotesExcel({
+          schoolClass: wbData.schoolClass,
+          students,
+          grades,
+          subjects,
+          trimester: exportTrimester,
+          academicYear: academicYearForFile,
+          schoolName: schoolNameForFile,
+          bulletinTemplate: activeBulletinTemplate
+        });
+      }, idx * 320);
+    });
 
     appendTransmissionLog({
       cycle: exportCycle,
       reportType: 'NOTES_TRIMESTRE',
       trimester: exportTrimester,
-      className: targetClassLabel,
-      recordCount: rows.length
+      className: `${targetWorkbooks.length} classes (1 fichier Excel/classe)`,
+      recordCount: totalStudentsExported
     });
+
     showFeedback(
       'success',
-      `Relevé des moyennes du Trimestre ${exportTrimester} exporté (${rows.length} élève${rows.length > 1 ? 's' : ''}).`
+      `Export Excel EducMaster lancé pour ${targetWorkbooks.length} classes (1 fichier .xlsx par classe avec 1 feuille par matière, relié automatiquement aux bulletins du Trimestre ${exportTrimester}).`
     );
   };
 
@@ -689,7 +745,7 @@ export const EducMasterView: React.FC<EducMasterViewProps> = ({ onNavigate }) =>
       case 'LISTE_ELEVES':
         return 'Liste des élèves & matricules';
       case 'NOTES_TRIMESTRE':
-        return 'Moyennes & rangs trimestriels';
+        return 'Excel Notes par matière (EducMaster)';
       case 'SYNTHESE_EFFECTIFS':
         return 'Synthèse des effectifs par classe';
     }
@@ -1275,24 +1331,52 @@ export const EducMasterView: React.FC<EducMasterViewProps> = ({ onNavigate }) =>
             </button>
           </div>
 
-          <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 flex flex-col justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
-                <FileSpreadsheet className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                <span>Relevé des moyennes T{exportTrimester}</span>
+          <div className="p-4 rounded-lg border-2 border-blue-200 dark:border-blue-800/80 bg-blue-50/40 dark:bg-blue-950/20 flex flex-col justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+                  <FileSpreadsheet className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <span>Export des Notes Excel (T{exportTrimester})</span>
+                </div>
+                <span className="text-[11px] font-semibold text-blue-700 dark:text-blue-300 whitespace-nowrap">
+                  .xlsx · Relié aux bulletins
+                </span>
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                Exporte pour chaque élève sa moyenne générale sur 20, son rang, sa mention et la décision calculée pour le trimestre {exportTrimester}.
+                Génère automatiquement un fichier Excel par classe (<strong>1 feuille en bas par matière</strong>) contenant uniquement : <strong>N° Matricule</strong>, <strong>Nom et Prénoms</strong>, <strong>Moy. Interrogation</strong>, <strong>1er Devoir</strong> et <strong>2e Devoir / Composition</strong> issus du bulletin de chaque élève.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleExportTrimesterGradesCsv}
-              className="w-full px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Télécharger CSV Moyennes</span>
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => handleExportTrimesterNotesExcel()}
+                disabled={classExcelWorkbooks.length === 0}
+                className="w-full px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>
+                  {classExcelWorkbooks.length > 1
+                    ? `Télécharger Excel Notes (${classExcelWorkbooks.length} classes)`
+                    : 'Télécharger Excel Notes (.xlsx)'}
+                </span>
+              </button>
+              {classExcelWorkbooks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (previewClassId) {
+                      setPreviewClassId(null);
+                    } else {
+                      setPreviewClassId(classExcelWorkbooks[0].schoolClass.id);
+                    }
+                  }}
+                  className="w-full px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  {previewClassId ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  <span>{previewClassId ? 'Masquer l’aperçu Excel' : 'Aperçu des feuilles Excel par matière'}</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 flex flex-col justify-between gap-4">
@@ -1315,6 +1399,178 @@ export const EducMasterView: React.FC<EducMasterViewProps> = ({ onNavigate }) =>
             </button>
           </div>
         </div>
+
+        {/* Classeurs Excel prêts par classe (1 fichier Excel par classe, 1 feuille par matière) */}
+        {classExcelWorkbooks.length > 0 && (
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Fichiers Excel de notes par classe — Trimestre {exportTrimester}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Synchronisé automatiquement avec les notes des bulletins de chaque élève. Téléchargez une classe précise ou vérifiez ses feuilles matières.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {classExcelWorkbooks.map(wb => {
+                const isPreviewing = activePreviewWorkbook?.schoolClass.id === wb.schoolClass.id;
+                return (
+                  <div
+                    key={wb.schoolClass.id}
+                    className={`p-3.5 rounded-lg border transition-colors flex flex-col justify-between gap-3 ${
+                      isPreviewing
+                        ? 'border-blue-500 bg-blue-50/40 dark:bg-blue-950/30'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                          {wb.schoolClass.name}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                          {wb.studentsCount} élève{wb.studentsCount > 1 ? 's' : ''} · {wb.sheets.length} feuille{wb.sheets.length > 1 ? 's' : ''} matière{wb.sheets.length > 1 ? 's' : ''}
+                        </p>
+                      </div>
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                        T{exportTrimester}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleExportTrimesterNotesExcel(wb.schoolClass.id)}
+                        className="flex-1 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white text-white dark:text-slate-900 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Télécharger .xlsx</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewClassId(isPreviewing ? null : wb.schoolClass.id)
+                        }
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer"
+                        title="Aperçu des feuilles matières du fichier Excel"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>Aperçu</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Aperçu fidèle du classeur Excel (colonnes strictes + onglets matières en bas) */}
+            {activePreviewWorkbook && activePreviewWorkbook.sheets.length > 0 && (() => {
+              const safeIdx = Math.min(previewSheetIndex, activePreviewWorkbook.sheets.length - 1);
+              const currentSheet = activePreviewWorkbook.sheets[safeIdx];
+              return (
+                <div className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 overflow-hidden">
+                  <div className="px-4 py-3 bg-slate-100 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs">
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        Aperçu Excel : {activePreviewWorkbook.schoolClass.name} — Trimestre {exportTrimester}
+                      </span>
+                      <span className="text-slate-500 dark:text-slate-400 ml-2">
+                        Feuille active : <strong className="text-blue-700 dark:text-blue-400">{currentSheet.sheetName}</strong> ({currentSheet.gradedStudentsCount}/{currentSheet.rows.length} élèves notés)
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleExportTrimesterNotesExcel(activePreviewWorkbook.schoolClass.id)}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Télécharger ce classeur .xlsx</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewClassId(null)}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 text-xs font-medium cursor-pointer"
+                      >
+                        Fermer
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Tableau strict des 5 colonnes EducMaster */}
+                  <div className="overflow-x-auto max-h-80">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-700 dark:text-slate-300 sticky top-0 border-b border-slate-200 dark:border-slate-800">
+                        <tr>
+                          <th className="py-2.5 px-3 font-semibold border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                            N° Matricule
+                          </th>
+                          <th className="py-2.5 px-3 font-semibold border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                            Nom et Prénoms
+                          </th>
+                          <th className="py-2.5 px-3 font-semibold text-right border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                            Moyenne Interrogation
+                          </th>
+                          <th className="py-2.5 px-3 font-semibold text-right border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                            1er Devoir
+                          </th>
+                          <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">
+                            2e Devoir / Composition
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                        {currentSheet.rows.map(row => (
+                          <tr key={row.studentId} className="hover:bg-slate-50 dark:hover:bg-slate-900/50">
+                            <td className="py-2 px-3 font-mono text-slate-700 dark:text-slate-300 border-r border-slate-100 dark:border-slate-800/70 whitespace-nowrap">
+                              {row.matricule || '—'}
+                            </td>
+                            <td className="py-2 px-3 font-medium text-slate-900 dark:text-white border-r border-slate-100 dark:border-slate-800/70">
+                              {row.fullName}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 border-r border-slate-100 dark:border-slate-800/70">
+                              {row.moyenneInterrogation !== null ? row.moyenneInterrogation.toFixed(2) : '—'}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 border-r border-slate-100 dark:border-slate-800/70">
+                              {row.devoir1 !== null ? row.devoir1.toFixed(2) : '—'}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                              {row.devoir2OuCompo !== null ? row.devoir2OuCompo.toFixed(2) : '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Barre des feuilles en bas (onglets matières exactement comme dans Excel) */}
+                  <div className="px-3 py-2 bg-slate-100 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto">
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1 shrink-0">
+                      Feuilles :
+                    </span>
+                    {activePreviewWorkbook.sheets.map((sheet, idx) => (
+                      <button
+                        key={sheet.subjectId}
+                        type="button"
+                        onClick={() => setPreviewSheetIndex(idx)}
+                        className={`px-3 py-1 rounded-t-md border text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                          idx === safeIdx
+                            ? 'bg-white dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-blue-700 dark:text-blue-400 font-semibold'
+                            : 'bg-slate-200/70 dark:bg-slate-800 border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {sheet.sheetName}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        )}
       </section>
 
       {/* Section 03: Additional EducMaster Links & Export Log */}
@@ -1499,7 +1755,7 @@ export const EducMasterView: React.FC<EducMasterViewProps> = ({ onNavigate }) =>
                 Aucun rapport exporté pour EducMaster pour le moment
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                Chaque export CSV de liste d’élèves, de moyennes trimestrielles ou de synthèse des effectifs apparaîtra automatiquement ici avec la date et l’effectif.
+                Chaque export Excel (.xlsx) de notes par matière ou fichier CSV de liste d’élèves et de synthèse des effectifs apparaîtra automatiquement ici avec la date et l’effectif.
               </p>
             </div>
           ) : (

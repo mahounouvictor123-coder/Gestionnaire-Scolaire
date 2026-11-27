@@ -14,9 +14,11 @@ import {
   BulletinGradeSlot,
   SubjectGroup
 } from '../../lib/gradingUtils';
-import { getCleanStudentNames, getStudentRepeaterStatus } from '../../lib/schoolUtils';
+import { getCleanStudentNames, getStudentRepeaterStatus, getClassSection } from '../../lib/schoolUtils';
 import { SchoolLogoImportModal } from './SchoolLogoImportModal';
 import { InsertBulletinGradesModal } from './InsertBulletinGradesModal';
+import { BulletinStudentPhotoModal } from './BulletinStudentPhotoModal';
+import { BulletinStudentPhotoFrame } from '../BulletinStudentPhotoFrame';
 import { InlineCoeffInput } from '../InlineCoeffInput';
 import { InlineGradeInput } from '../InlineGradeInput';
 import { downloadSingleBulletinPdf } from '../../lib/bulletinPdfExport';
@@ -63,12 +65,11 @@ interface PrintBulletinModalProps {
 export const PrintBulletinModal: React.FC<PrintBulletinModalProps> = ({
   isOpen,
   onClose,
-  student,
+  student: propStudent,
   classObj: propClassObj,
   schoolClass: propSchoolClass,
   trimester
 }) => {
-  const classObj = propClassObj || propSchoolClass || ({ id: student?.classId || '', name: 'Classe', level: student?.level || 'COLLEGE' } as SchoolClass);
   const { 
     settings, 
     updateSettings, 
@@ -88,9 +89,12 @@ export const PrintBulletinModal: React.FC<PrintBulletinModalProps> = ({
     updateStudent,
     saveStudentGradesPermanently
   } = useApp();
+  const student = students.find(s => s.id === propStudent?.id) || propStudent;
+  const classObj = propClassObj || propSchoolClass || ({ id: student?.classId || '', name: 'Classe', level: student?.level || 'COLLEGE' } as SchoolClass);
   const [showSignatureControls, setShowSignatureControls] = useState(false);
   const [showSignatureOnDoc, setShowSignatureOnDoc] = useState(true);
   const [isLogoModalOpen, setIsLogoModalOpen] = useState(false);
+  const [isStudentPhotoModalOpen, setIsStudentPhotoModalOpen] = useState(false);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [isSavingPermanentGrades, setIsSavingPermanentGrades] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -308,9 +312,18 @@ export const PrintBulletinModal: React.FC<PrintBulletinModalProps> = ({
 
   const cleanStudentNames = getCleanStudentNames(student);
   const isRedoublant = getStudentRepeaterStatus(student);
+  const isCollegeBulletin = getClassSection(classObj || student) === 'COLLEGE';
 
   const handleSetRepeaterStatus = (isRepeater: boolean) => {
     updateStudent(student.id, { isRepeater });
+  };
+
+  const handleUpdateStudentPhoto = (studentId: string, newPhotoUrl: string) => {
+    if (!studentId || studentId === 'specimen-student') return;
+    updateStudent(studentId, { photoUrl: newPhotoUrl });
+    const displayName = `${cleanStudentNames.lastName || student.lastName} ${cleanStudentNames.firstName || student.firstName}`.trim();
+    setNoticeMsg(`📷 Photo d'identité de ${displayName} mise à jour sur le bulletin !`);
+    setTimeout(() => setNoticeMsg(null), 3500);
   };
 
   const normalizedTrimester = (Number(trimester) === 2 ? 2 : Number(trimester) === 3 ? 3 : 1) as 1 | 2 | 3;
@@ -477,6 +490,16 @@ export const PrintBulletinModal: React.FC<PrintBulletinModalProps> = ({
               <ImageIcon className="h-3.5 w-3.5 text-indigo-400" />
               <span>🏫 Logo de l'École</span>
             </button>
+            {isCollegeBulletin && student.id !== 'specimen-student' && (
+              <button
+                onClick={() => setIsStudentPhotoModalOpen(true)}
+                className="ml-1 px-2.5 py-1 bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 font-bold text-[11px] rounded-lg flex items-center space-x-1.5 transition-colors cursor-pointer"
+                title="Importer ou modifier la photo d'identité de l'élève (affichée en haut à droite du bulletin)"
+              >
+                <Camera className="h-3.5 w-3.5 text-sky-400" />
+                <span>📷 Photo Élève</span>
+              </button>
+            )}
             <button
               onClick={() => setShowSubjectManagerModal(true)}
               className="ml-1 px-2.5 py-1 bg-purple-500/20 hover:bg-purple-500/30 text-purple-300 border border-purple-500/40 font-bold text-[11px] rounded-lg flex items-center space-x-1.5 transition-colors cursor-pointer"
@@ -595,10 +618,16 @@ export const PrintBulletinModal: React.FC<PrintBulletinModalProps> = ({
 
           <div className="relative z-10">
             
-            {/* 1. EN-TÊTE OFFICIEL BÉNIN */}
-            <div className="grid grid-cols-12 gap-2 items-start border-b border-slate-800 pb-2 mb-2">
+            {/* 1. EN-TÊTE OFFICIEL BÉNIN (avec Photo de l'élève en haut à droite pour le Collège) */}
+            <div className={isCollegeBulletin
+              ? 'flex items-start justify-between gap-2 sm:gap-3 border-b border-slate-800 pb-2 mb-2'
+              : 'grid grid-cols-12 gap-2 items-start border-b border-slate-800 pb-2 mb-2'
+            }>
               {/* Logo de l'établissement à gauche */}
-              <div className="col-span-3 flex flex-col items-center justify-center text-center">
+              <div className={isCollegeBulletin
+                ? 'w-[105px] sm:w-[130px] shrink-0 flex flex-col items-center justify-center text-center'
+                : 'col-span-3 flex flex-col items-center justify-center text-center'
+              }>
                 <div 
                   className="relative group cursor-pointer" 
                   onClick={() => setIsLogoModalOpen(true)}
@@ -613,23 +642,26 @@ export const PrintBulletinModal: React.FC<PrintBulletinModalProps> = ({
                     <Camera className="h-2 w-2" />
                   </span>
                 </div>
-                <p className="text-[8.5px] font-bold text-slate-700 uppercase tracking-tight mt-1 max-w-[130px] leading-tight">
+                <p className="text-[8px] sm:text-[8.5px] font-bold text-slate-700 uppercase tracking-tight mt-1 max-w-[125px] leading-tight">
                   {schoolMotto}
                 </p>
-                <p className="text-[7.5px] text-slate-500 font-semibold tracking-tighter">
+                <p className="text-[7px] sm:text-[7.5px] text-slate-500 font-semibold tracking-tighter">
                   DISCIPLINE • TRAVAIL • SUCCÈS
                 </p>
               </div>
 
               {/* Bloc Central République & Ministère & Complexe Scolaire */}
-              <div className="col-span-9 text-center space-y-0.5">
+              <div className={isCollegeBulletin
+                ? 'flex-1 min-w-0 text-center space-y-0.5 px-1'
+                : 'col-span-9 text-center space-y-0.5'
+              }>
                 <h2 className="text-xs sm:text-sm font-black tracking-widest uppercase text-slate-950">
                   RÉPUBLIQUE DU BÉNIN
                 </h2>
                 <div className="text-[10px] tracking-widest text-slate-600 font-serif">
                   ************
                 </div>
-                <p className="text-[8px] sm:text-[9px] font-semibold text-slate-800 uppercase leading-snug px-2">
+                <p className="text-[8px] sm:text-[8.5px] font-semibold text-slate-800 uppercase leading-snug px-1">
                   Ministère des Enseignements Secondaire, Technique et de la Formation Professionnelle, de la Reconversion et de l'Insertion des Jeunes
                 </p>
                 <div className="text-[10px] tracking-widest text-slate-600 font-serif">
@@ -638,7 +670,7 @@ export const PrintBulletinModal: React.FC<PrintBulletinModalProps> = ({
                 <h1 className="text-sm sm:text-base font-black uppercase text-slate-950 tracking-tight">
                   {schoolNameDisplay}
                 </h1>
-                <p className="text-[8.5px] font-bold text-slate-700">
+                <p className="text-[8px] sm:text-[8.5px] font-bold text-slate-700">
                   {schoolArrêté}
                 </p>
                 <p className="text-[9.5px] font-extrabold text-slate-900">
@@ -648,6 +680,20 @@ export const PrintBulletinModal: React.FC<PrintBulletinModalProps> = ({
                   Tél: {schoolPhone}
                 </p>
               </div>
+
+              {/* Photo d'identité de l'élève en haut à droite (Collège) */}
+              {isCollegeBulletin && (
+                <div className="w-[82px] sm:w-[96px] shrink-0 flex flex-col items-end justify-start">
+                  <BulletinStudentPhotoFrame
+                    student={student}
+                    isSpecimen={student.id === 'specimen-student'}
+                    onQuickUploadPhoto={(newPhotoDataUrl) =>
+                      handleUpdateStudentPhoto(student.id, newPhotoDataUrl)
+                    }
+                    onOpenPhotoModal={() => setIsStudentPhotoModalOpen(true)}
+                  />
+                </div>
+              )}
             </div>
 
             {/* 2. BANDEAU TITRE DU BULLETIN */}
@@ -1375,6 +1421,13 @@ export const PrintBulletinModal: React.FC<PrintBulletinModalProps> = ({
           availableSubjects={studentRankData.subjectResults.length > 0 ? studentRankData.subjectResults.map(r => r.subject) : subjects}
         />
       )}
+      {/* MODAL: Importation / modification directe de la photo de l'élève */}
+      <BulletinStudentPhotoModal
+        isOpen={isStudentPhotoModalOpen}
+        onClose={() => setIsStudentPhotoModalOpen(false)}
+        student={student.id === 'specimen-student' ? null : student}
+        onSavePhoto={(studentId, newPhotoUrl) => handleUpdateStudentPhoto(studentId, newPhotoUrl)}
+      />
     </div>
   );
 };

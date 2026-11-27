@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../../lib/store';
 import { Student, SchoolClass, Subject, Grade } from '../../types';
-import { getCleanStudentNames } from '../../lib/schoolUtils';
+import { getCleanStudentNames, sortStudentsAlphabetically } from '../../lib/schoolUtils';
 import {
   getEffectiveSubjectCoefficient,
   buildClassCoefficientUpdate,
@@ -58,7 +58,7 @@ export const InsertBulletinGradesModal: React.FC<InsertBulletinGradesModalProps>
   isOpen,
   onClose,
   student,
-  classStudents = [],
+  classStudents: rawClassStudents = [],
   schoolClass,
   trimester,
   targetSubject,
@@ -66,6 +66,11 @@ export const InsertBulletinGradesModal: React.FC<InsertBulletinGradesModalProps>
   onSaved
 }) => {
   const { grades, addBulkGrades, saveStudentGradesPermanently, currentSchool, settings, subjects, updateSubject } = useApp();
+
+  const classStudents = useMemo(
+    () => sortStudentsAlphabetically(rawClassStudents),
+    [rawClassStudents]
+  );
 
   // Mode: 'STUDENT' (toutes les matières pour 1 élève) ou 'CLASS' (tous les élèves pour 1 matière)
   const [entryMode, setEntryMode] = useState<'STUDENT' | 'CLASS'>('STUDENT');

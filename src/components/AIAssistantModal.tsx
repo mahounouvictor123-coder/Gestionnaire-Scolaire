@@ -256,8 +256,11 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
         body: JSON.stringify(payload)
       });
 
-      const data = await res.json();
-      
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Erreur serveur (${res.status})`);
+      }
+
       let resText = data.message;
       if (!resText && localDossier) {
         resText = localDossier.markdownOutput;
@@ -283,48 +286,15 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
 
     } catch (err: any) {
       console.error("Platform AI error:", err);
-      // Smart offline fallback with local student dossier if applicable
       const matchedStudent = findStudentByQuery(textToSend, students);
-      let fallbackText = '';
-      let fallbackActions: any[] | undefined = undefined;
-
-      if (matchedStudent) {
-        const dossier = buildStudentDossier(
-          matchedStudent,
-          classes,
-          subjects,
-          grades,
-          payments,
-          attendance,
-          settings
-        );
-        fallbackText = dossier.markdownOutput;
-      } else {
-        fallbackText = `J'ai exploré les données de l'établissement **${settings.schoolName}** :\n\n• **Effectif :** ${students.length} élèves inscrits répartis sur ${classes.length} classes.\n• **Corps Enseignant :** ${teachers.length} professeurs actifs.\n• **Année Académique :** ${settings.academicYear}, Trimestre ${settings.currentTrimester}.\n\nJe suis prêt à appliquer vos modifications directes.`;
-
-        const lower = textToSend.toLowerCase();
-        if (lower.includes('nom') || lower.includes('école') || lower.includes('ecole') || lower.includes('nommer')) {
-          const match = textToSend.match(/(?:nommer|corriger|changer|en)\s+["'«]?([^"'»\.\n]+)["'»]?/i);
-          const newName = match ? match[1].trim() : "Complexe Scolaire L'Excellence";
-          fallbackText = `Je vous propose de mettre à jour le nom officiel de l'établissement en **${newName}** sur l'ensemble de la plateforme (en-têtes, bulletins, reçus et base de données).`;
-          fallbackActions = [{
-            type: 'UPDATE_SCHOOL_NAME',
-            payload: { schoolName: newName },
-            description: `Changer le nom de l'école en "${newName}"`
-          }];
-        }
-      }
+      const errorHeader = `⚠️ **Service IA indisponible** : ${err?.message || 'Erreur réseau lors de l’appel à Gemini.'}`;
+      const dossierSupplement = matchedStudent
+        ? `\n\n---\n${buildStudentDossier(matchedStudent, classes, subjects, grades, payments, attendance, settings).markdownOutput}`
+        : '';
 
       setPlatformMessages(prev => [...prev, {
         sender: 'ai',
-        text: fallbackText,
-        actions: fallbackActions,
-        suggestedFollowUps: [
-          `Donne moi les informations sur Marc kapkpo`,
-          `Vérifier les coordonnées des professeurs`,
-          `Vérifier les moyennes et bulletins du Trimestre ${settings.currentTrimester}`,
-          `Auditer les statuts de paiement des élèves`
-        ],
+        text: `${errorHeader}${dossierSupplement}`,
         applied: false
       }]);
     } finally {
@@ -482,11 +452,14 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
           remarks: "Fait preuve de bonne volonté"
         })
       });
-      const data = await res.json();
-      setGeneratedAppreciation(data.appreciation || data.fallback || "Bon travail global. Poursuivez vos efforts avec constance.");
-    } catch (err) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Erreur serveur (${res.status})`);
+      }
+      setGeneratedAppreciation(data.appreciation || '');
+    } catch (err: any) {
       console.error(err);
-      setGeneratedAppreciation("Élève très motivé. Les résultats sont satisfaisants et réguliers.");
+      setGeneratedAppreciation(`⚠️ Erreur Gemini : ${err?.message || 'Impossible de générer l’appréciation.'}`);
     } finally {
       setLoadingAppreciation(false);
     }
@@ -516,11 +489,14 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
           unpaidFees: "150 000 FCFA"
         })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Erreur serveur (${res.status})`);
+      }
       setChatMessages(prev => [...prev, { sender: 'ai', text: data.response }]);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      setChatMessages(prev => [...prev, { sender: 'ai', text: "Le secrétariat et la direction restent à votre écoute pour répondre à vos questions d'organisation scolaire." }]);
+      setChatMessages(prev => [...prev, { sender: 'ai', text: `⚠️ Erreur Gemini : ${err?.message || 'Service indisponible.'}` }]);
     } finally {
       setChatLoading(false);
     }
@@ -546,21 +522,20 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
           previousAverage: 11.2
         })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Erreur serveur (${res.status})`);
+      }
       setRiskAnalysisResult(data);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
       setRiskAnalysisResult({
-        status: "EN_DIFFICULTE",
-        riskScore: 65,
-        diagnosis: "Baisser de moyenne observée en Mathématiques et Physique. Présence régulière.",
-        weakSubjects: ["Mathématiques", "Physique-Chimie"],
-        strongSubjects: ["Histoire-Géographie"],
-        recommendations: [
-          "Organiser 2h de soutien hebdomadaire en sciences",
-          "Placer l'élève au premier rang en classe",
-          "Assurer un suivi quotidien des devoirs avec les parents"
-        ]
+        status: "ERREUR",
+        riskScore: 0,
+        diagnosis: `⚠️ Erreur Gemini : ${err?.message || "Impossible d'analyser l'élève."}`,
+        weakSubjects: [],
+        strongSubjects: [],
+        recommendations: []
       });
     } finally {
       setLoadingRisk(false);
@@ -589,11 +564,14 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
           topWeakClasses: "3ème B et Terminales A"
         })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Erreur serveur (${res.status})`);
+      }
       setDirectorReport(data.report || "Rapport stratégique prêt.");
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      setDirectorReport("Rapport généré : La situation financière globale reste saine avec un taux de recouvrement de 78%. Recommandation : Intensifier les relances reliquats.");
+      setDirectorReport(`⚠️ Erreur Gemini : ${err?.message || 'Impossible de générer le rapport.'}`);
     } finally {
       setLoadingDirector(false);
     }

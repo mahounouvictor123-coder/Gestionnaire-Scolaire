@@ -1,5 +1,12 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
-import { getCleanStudentNames, findMatchingExistingStudent } from './schoolUtils';
+import {
+  getCleanStudentNames,
+  findMatchingExistingStudent,
+  deduplicateStudentsWithRemap,
+  sortStudentsAlphabetically,
+  hasEducMasterData,
+  mergeEducMasterConfigs
+} from './schoolUtils';
 import {
   loadPermanentGradeVault,
   writePermanentGradeVault,
@@ -12,6 +19,7 @@ import {
   User,
   School,
   SchoolSettings,
+  EducMasterConfig,
   SchoolClass,
   Student,
   Teacher,
@@ -863,6 +871,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return defaultVal;
   };
 
+  const getEducMasterVaultKey = (schoolId: string) =>
+    `GESTIONNAIRE_PERMANENT_BACKUP_${schoolId}_EDUCMASTER`;
+
+  const loadEducMasterVaultLocal = (schoolId: string): EducMasterConfig | undefined => {
+    const candidateKeys = [
+      getEducMasterVaultKey(schoolId),
+      ...(schoolId === 'sch-temple' || schoolId === 'sch-1786960279353'
+        ? [
+            getEducMasterVaultKey('sch-temple'),
+            getEducMasterVaultKey('sch-1786960279353'),
+            'GESTIONNAIRE_PERMANENT_BACKUP_TEMPLE_EDUCMASTER'
+          ]
+        : [])
+    ];
+    let merged: EducMasterConfig | undefined = undefined;
+    for (const key of candidateKeys) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw) as EducMasterConfig;
+        if (parsed && typeof parsed === 'object') {
+          merged = mergeEducMasterConfigs(merged, parsed);
+        }
+      } catch {}
+    }
+    return merged;
+  };
+
+  const writeEducMasterVaultLocal = (schoolId: string, cfg?: EducMasterConfig | null) => {
+    if (!cfg) return;
+    try {
+      const serialized = JSON.stringify(cfg);
+      localStorage.setItem(getEducMasterVaultKey(schoolId), serialized);
+      if (schoolId === 'sch-temple' || schoolId === 'sch-1786960279353') {
+        localStorage.setItem(getEducMasterVaultKey('sch-temple'), serialized);
+        localStorage.setItem(getEducMasterVaultKey('sch-1786960279353'), serialized);
+        localStorage.setItem('GESTIONNAIRE_PERMANENT_BACKUP_TEMPLE_EDUCMASTER', serialized);
+      }
+    } catch {}
+  };
+
+  const initialDemoStudentIds = new Set(initialStudents.map(s => s.id));
+  const isPureInitialSeedStudents = (list: Student[]): boolean => {
+    if (!Array.isArray(list) || list.length === 0) return true;
+    return list.every(s => Boolean(s && initialDemoStudentIds.has(s.id)));
+  };
+
   // State scoped to the active school
   const [settings, setSettings] = useState<SchoolSettings>(() => {
     const loaded = loadScopedData('SETTINGS', {
@@ -879,14 +934,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       currentTrimester: currentSchool.currentTrimester,
       currency: currentSchool.currency,
       accessPassword: currentSchool.accessPassword || initialSettings.accessPassword,
-      staffRolePermissions: currentSchool.staffRolePermissions || defaultStaffRolePermissions
+      staffRolePermissions: currentSchool.staffRolePermissions || defaultStaffRolePermissions,
+      educMaster: currentSchool.educMaster
     });
+    const resolvedEducMaster = mergeEducMasterConfigs(
+      mergeEducMasterConfigs(loadEducMasterVaultLocal(currentSchoolId), currentSchool.educMaster),
+      loaded.educMaster
+    );
+    if (hasEducMasterData(resolvedEducMaster)) {
+      writeEducMasterVaultLocal(currentSchoolId, resolvedEducMaster);
+    }
     return {
       ...loaded,
       schoolName: cleanSchoolName(loaded.schoolName),
       motto: cleanMotto(loaded.motto),
       staffRolePermissions: loaded.staffRolePermissions || currentSchool.staffRolePermissions || defaultStaffRolePermissions,
-      accessPassword: loaded.accessPassword || currentSchool.accessPassword || '12345678'
+      accessPassword: loaded.accessPassword || currentSchool.accessPassword || '12345678',
+      educMaster: resolvedEducMaster
     };
   });
 
@@ -1041,11 +1105,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const [classes, setClasses] = useState<SchoolClass[]>(() => loadScopedData('CLASSES', initialClasses));
-  const [students, setStudents] = useState<Student[]>(() => loadScopedData('STUDENTS', initialStudents));
-  const studentsRef = useRef<Student[]>(students);
-  studentsRef.current = students;
-  const [teachers, setTeachers] = useState<Teacher[]>(() => loadScopedData('TEACHERS', initialTeachers));
-  const [subjects, setSubjects] = useState<Subject[]>(() => ensurePrimaryAndMaternelleSubjects(loadScopedData('SUBJECTS', initialSubjects)));
   const [grades, setGrades] = useState<Grade[]>(() =>
     mergeProtectedGrades(
       loadScopedData('GRADES', initialGrades),
@@ -1054,6 +1113,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const gradesRef = useRef<Grade[]>(grades);
   gradesRef.current = grades;
+  const [students, setStudents] = useState<Student[]>(() => {
+    const rawStudents = loadScopedData('STUDENTS', initialStudents);
+    const { students: deduped } = deduplicateStudentsWithRemap(rawStudents, gradesRef.current);
+    return deduped;
+  });
+  const studentsRef = useRef<Student[]>(students);
+  studentsRef.current = students;
+  const [teachers, setTeachers] = useState<Teacher[]>(() => loadScopedData('TEACHERS', initialTeachers));
+  const [subjects, setSubjects] = useState<Subject[]>(() => ensurePrimaryAndMaternelleSubjects(loadScopedData('SUBJECTS', initialSubjects)));
   const [payments, setPayments] = useState<Payment[]>(() => loadScopedData('PAYMENTS', initialPayments));
   const [expenses, setExpenses] = useState<Expense[]>(() => loadScopedData('EXPENSES', initialExpenses));
   const [attendance, setAttendance] = useState<AttendanceRecord[]>(() => loadScopedData('ATTENDANCE', initialAttendance));
@@ -1080,6 +1148,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Multi-role & cross-device real-time synchronization tracking refs
   const isRemoteUpdateRef = useRef<Record<string, boolean>>({});
   const hasLoadedCloudRef = useRef<Record<string, boolean>>({});
+  const hasLoadedSchoolsRegistryRef = useRef<boolean>(false);
 
   // Promoter Notifications State
   const [promoterNotifications, setPromoterNotifications] = useState<PromoterNotification[]>(() => {
@@ -1651,9 +1720,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Persist registry changes
+  // Persist registry changes (NEVER push stale initial registry to cloud before remote registry has loaded)
   useEffect(() => {
     localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_SCHOOLS_REGISTRY`, JSON.stringify(schools));
+    if (isRemoteUpdateRef.current['SCHOOLS_REGISTRY']) {
+      isRemoteUpdateRef.current['SCHOOLS_REGISTRY'] = false;
+      return;
+    }
+    if (!hasLoadedSchoolsRegistryRef.current) return;
     syncSchoolsRegistryToCloud(schools);
   }, [schools]);
 
@@ -1674,6 +1748,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSchools(prev => {
           const filtered = prev.filter(s => !cloudDeleted.includes(s.id) && !cloudDeleted.includes((s as any).officialCode));
           if (filtered.length !== prev.length) {
+            isRemoteUpdateRef.current['SCHOOLS_REGISTRY'] = true;
             localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_SCHOOLS_REGISTRY`, JSON.stringify(filtered));
             return filtered;
           }
@@ -1687,13 +1762,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Subscribe to Cloud Registry updates (so remote school additions/modifications are synced live)
   useEffect(() => {
     const unsub = subscribeToSchoolsRegistry((cloudSchools) => {
+      hasLoadedSchoolsRegistryRef.current = true;
       if (Array.isArray(cloudSchools)) {
+        let activeSchoolEducMaster: EducMasterConfig | undefined;
         setSchools(prev => {
+          const prevById = new Map<string, School>();
+          prev.forEach(s => {
+            if (s && s.id) prevById.set(s.id, s);
+          });
+
           const map = new Map<string, School>();
-          // Cloud is authoritative for active schools
+          // Cloud is authoritative for active schools, while preserving EducMaster links losslessly
           cloudSchools.forEach(cs => {
             if (cs && cs.id && !isPermanentlyRevokedSchool(cs) && !deletedSchoolIds.includes(cs.id)) {
-              map.set(cs.id, cs);
+              const localMatch = prevById.get(cs.id);
+              const mergedEducMaster = mergeEducMasterConfigs(localMatch?.educMaster, cs.educMaster);
+              const nextSchool: School = mergedEducMaster ? { ...cs, educMaster: mergedEducMaster } : cs;
+              map.set(cs.id, nextSchool);
+              if (cs.id === currentSchoolId && hasEducMasterData(mergedEducMaster)) {
+                activeSchoolEducMaster = mergedEducMaster;
+              }
             }
           });
           // Preserve local demo schools if not deleted
@@ -1706,15 +1794,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
           const merged = Array.from(map.values()).filter(s => !isPermanentlyRevokedSchool(s) && !deletedSchoolIds.includes(s.id));
           if (JSON.stringify(prev) !== JSON.stringify(merged)) {
+            isRemoteUpdateRef.current['SCHOOLS_REGISTRY'] = true;
             localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_SCHOOLS_REGISTRY`, JSON.stringify(merged));
             return merged;
           }
           return prev;
         });
+
+        if (hasEducMasterData(activeSchoolEducMaster)) {
+          const mergedVault = mergeEducMasterConfigs(
+            loadEducMasterVaultLocal(currentSchoolId),
+            activeSchoolEducMaster
+          );
+          if (mergedVault) {
+            writeEducMasterVaultLocal(currentSchoolId, mergedVault);
+            setSettings(prev => {
+              const nextEducMaster = mergeEducMasterConfigs(prev.educMaster, mergedVault);
+              if (JSON.stringify(prev.educMaster) === JSON.stringify(nextEducMaster)) return prev;
+              isRemoteUpdateRef.current['SETTINGS'] = true;
+              const next = { ...prev, educMaster: nextEducMaster };
+              try {
+                localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_DATA_${currentSchoolId}_SETTINGS`, JSON.stringify(next));
+              } catch {}
+              return next;
+            });
+          }
+        }
       }
     });
     return () => unsub();
-  }, [deletedSchoolIds]);
+  }, [deletedSchoolIds, currentSchoolId]);
 
   useEffect(() => {
     localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_CURRENT_SCHOOL_ID`, currentSchoolId);
@@ -1722,11 +1831,130 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const lastLocalMutationAtRef = useRef<Record<string, number>>({});
 
+  const syncEducMasterVaultToCloud = (schoolId: string, cfg: EducMasterConfig) => {
+    lastLocalMutationAtRef.current['EDUCMASTER'] = Date.now();
+    hasLoadedCloudRef.current['EDUCMASTER'] = true;
+    writeEducMasterVaultLocal(schoolId, cfg);
+    syncToCloud(schoolId, 'EDUCMASTER', cfg);
+    if (schoolId === 'sch-temple') syncToCloud('sch-1786960279353', 'EDUCMASTER', cfg);
+    if (schoolId === 'sch-1786960279353') syncToCloud('sch-temple', 'EDUCMASTER', cfg);
+  };
+
+  const remapGradesForDedupedStudents = (schoolId: string, idRemap: Map<string, string>) => {
+    if (!idRemap || idRemap.size === 0) return;
+
+    const remapList = (list: Grade[]): { next: Grade[]; changed: boolean } => {
+      let changed = false;
+      const seen = new Map<string, Grade>();
+      list.forEach(g => {
+        if (!g) return;
+        const targetStudentId = idRemap.get(g.studentId) || g.studentId;
+        if (targetStudentId !== g.studentId) changed = true;
+        const remappedGrade: Grade = targetStudentId !== g.studentId ? { ...g, studentId: targetStudentId } : g;
+        const evalSlot =
+          remappedGrade.evaluationNumber !== undefined && remappedGrade.evaluationNumber !== null
+            ? `eval-${remappedGrade.evaluationNumber}`
+            : `id-${remappedGrade.id}`;
+        const key = `${remappedGrade.studentId}__${remappedGrade.subjectId}__${remappedGrade.trimester}__${remappedGrade.examType}__${evalSlot}`;
+        const existing = seen.get(key);
+        if (!existing) {
+          seen.set(key, remappedGrade);
+        } else {
+          const existingScore =
+            (existing.isPermanentlySaved ? 100 : 0) +
+            (existing.permanentlySavedAt ? 20 : 0) +
+            (existing.updatedAt ? 5 : 0);
+          const candidateScore =
+            (remappedGrade.isPermanentlySaved ? 100 : 0) +
+            (remappedGrade.permanentlySavedAt ? 20 : 0) +
+            (remappedGrade.updatedAt ? 5 : 0);
+          if (candidateScore > existingScore) {
+            seen.set(key, remappedGrade);
+            changed = true;
+          }
+        }
+      });
+      return { next: Array.from(seen.values()), changed };
+    };
+
+    const existingVault = loadPermanentGradeVault(schoolId);
+    const remappedVault = remapList(existingVault);
+    if (remappedVault.changed) {
+      writePermanentGradeVault(schoolId, remappedVault.next);
+      syncToCloud(schoolId, 'PERMANENT_GRADES_VAULT', remappedVault.next);
+      if (schoolId === 'sch-temple') syncToCloud('sch-1786960279353', 'PERMANENT_GRADES_VAULT', remappedVault.next);
+      if (schoolId === 'sch-1786960279353') syncToCloud('sch-temple', 'PERMANENT_GRADES_VAULT', remappedVault.next);
+    }
+
+    setGrades(prev => {
+      const { next, changed } = remapList(prev);
+      if (!changed) return prev;
+      gradesRef.current = next;
+      try {
+        localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_DATA_${schoolId}_GRADES`, JSON.stringify(next));
+      } catch {}
+      syncToCloud(schoolId, 'GRADES', next);
+      if (schoolId === 'sch-temple') syncToCloud('sch-1786960279353', 'GRADES', next);
+      if (schoolId === 'sch-1786960279353') syncToCloud('sch-temple', 'GRADES', next);
+      return next;
+    });
+  };
+
   // Subscribe to real-time Cloud updates for all datasets of current active school
   useEffect(() => {
     if (!currentSchoolId) return;
 
     const unsubs: (() => void)[] = [];
+
+    const mergeIncomingStudentsCleanly = (prevList: Student[], cloudList: Student[]): Student[] => {
+      const cloudHasRealStudents = !isPureInitialSeedStudents(cloudList);
+      const localIsOnlyDemoSeed = isPureInitialSeedStudents(prevList);
+
+      // If this fresh browser only had initial demo seed students while Cloud has the real school roster,
+      // do NOT mix demo students into the real school list.
+      const combined = cloudHasRealStudents && localIsOnlyDemoSeed
+        ? [...cloudList]
+        : [...cloudList, ...prevList];
+
+      const { students: deduped, idRemap, removedCount } = deduplicateStudentsWithRemap(
+        combined,
+        gradesRef.current
+      );
+
+      if (idRemap.size > 0) {
+        remapGradesForDedupedStudents(currentSchoolId, idRemap);
+      }
+
+      // Auto-heal cloud document if duplicates were already stored remotely
+      const cloudHadInternalDuplicates =
+        deduplicateStudentsWithRemap(cloudList, gradesRef.current).removedCount > 0;
+      if (removedCount > 0 && cloudHadInternalDuplicates) {
+        lastLocalMutationAtRef.current['STUDENTS'] = Date.now();
+        syncToCloud(currentSchoolId, 'STUDENTS', deduped);
+        if (currentSchoolId === 'sch-temple') syncToCloud('sch-1786960279353', 'STUDENTS', deduped);
+        if (currentSchoolId === 'sch-1786960279353') syncToCloud('sch-temple', 'STUDENTS', deduped);
+      }
+
+      return deduped;
+    };
+
+    const mergeIncomingSettingsPreservingEducMaster = (
+      prevSettings: SchoolSettings,
+      incomingSettings: SchoolSettings
+    ): SchoolSettings => {
+      const vaultEducMaster = loadEducMasterVaultLocal(currentSchoolId);
+      const mergedEducMaster = mergeEducMasterConfigs(
+        mergeEducMasterConfigs(vaultEducMaster, prevSettings.educMaster),
+        incomingSettings.educMaster
+      );
+      if (hasEducMasterData(mergedEducMaster)) {
+        writeEducMasterVaultLocal(currentSchoolId, mergedEducMaster);
+      }
+      return {
+        ...incomingSettings,
+        educMaster: mergedEducMaster
+      };
+    };
 
     const handleCloudUpdate = <T,>(
       dataType: string,
@@ -1755,19 +1983,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           hasLoadedCloudRef.current[dataType] = true;
           const normalizedData = transform ? transform(finalData as T) : (finalData as T);
           setter(prev => {
-            // SAFE MERGE FOR STUDENTS SO NO ENROLLED STUDENTS ARE EVER LOST
+            if (dataType === 'SETTINGS' && normalizedData && typeof normalizedData === 'object') {
+              const mergedSettings = mergeIncomingSettingsPreservingEducMaster(
+                prev as unknown as SchoolSettings,
+                normalizedData as unknown as SchoolSettings
+              );
+              if (JSON.stringify(prev) !== JSON.stringify(mergedSettings)) {
+                isRemoteUpdateRef.current[dataType] = true;
+                try {
+                  localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_DATA_${currentSchoolId}_SETTINGS`, JSON.stringify(mergedSettings));
+                } catch {}
+                return mergedSettings as unknown as T;
+              }
+              return prev;
+            }
+
+            // SAFE & DEDUPLICATED MERGE FOR STUDENTS SO NO ENROLLED STUDENTS ARE LOST OR DOUBLED
             if (dataType === 'STUDENTS' && Array.isArray(normalizedData) && normalizedData.length > 0) {
-              const prevList = Array.isArray(prev) ? prev : [];
-              const studentMap = new Map<string, Student>();
-              normalizedData.forEach((st: Student) => {
-                if (st && st.id) studentMap.set(st.id, st);
-              });
-              prevList.forEach((st: Student) => {
-                if (st && st.id && !studentMap.has(st.id)) {
-                  studentMap.set(st.id, st);
-                }
-              });
-              const merged = Array.from(studentMap.values());
+              const prevList = Array.isArray(prev) ? (prev as unknown as Student[]) : [];
+              const merged = mergeIncomingStudentsCleanly(prevList, normalizedData as unknown as Student[]);
+              studentsRef.current = merged;
               isRemoteUpdateRef.current[dataType] = true;
               try {
                 localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_DATA_${currentSchoolId}_STUDENTS`, JSON.stringify(merged));
@@ -1803,18 +2038,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           hasLoadedCloudRef.current[dataType] = true;
           const normalizedData = transform ? transform(data as T) : (data as T);
           setter(prev => {
+            if (dataType === 'SETTINGS' && normalizedData && typeof normalizedData === 'object') {
+              const mergedSettings = mergeIncomingSettingsPreservingEducMaster(
+                prev as unknown as SchoolSettings,
+                normalizedData as unknown as SchoolSettings
+              );
+              if (JSON.stringify(prev) !== JSON.stringify(mergedSettings)) {
+                isRemoteUpdateRef.current[dataType] = true;
+                try {
+                  localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_DATA_${currentSchoolId}_SETTINGS`, JSON.stringify(mergedSettings));
+                } catch {}
+                return mergedSettings as unknown as T;
+              }
+              return prev;
+            }
+
             if (dataType === 'STUDENTS' && Array.isArray(normalizedData) && normalizedData.length > 0) {
-              const prevList = Array.isArray(prev) ? prev : [];
-              const studentMap = new Map<string, Student>();
-              normalizedData.forEach((st: Student) => {
-                if (st && st.id) studentMap.set(st.id, st);
-              });
-              prevList.forEach((st: Student) => {
-                if (st && st.id && !studentMap.has(st.id)) {
-                  studentMap.set(st.id, st);
-                }
-              });
-              const merged = Array.from(studentMap.values());
+              const prevList = Array.isArray(prev) ? (prev as unknown as Student[]) : [];
+              const merged = mergeIncomingStudentsCleanly(prevList, normalizedData as unknown as Student[]);
+              studentsRef.current = merged;
               isRemoteUpdateRef.current[dataType] = true;
               try {
                 localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_DATA_${currentSchoolId}_STUDENTS`, JSON.stringify(merged));
@@ -1838,6 +2080,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     handleCloudUpdate('SETTINGS', setSettings);
+
+    // Dedicated isolated Cloud Vault for EducMaster links so Censeur / Directeur / Secrétaire always stay locked in sync
+    const applyRemoteEducMasterVault = (remoteCfg: any) => {
+      if (!remoteCfg || typeof remoteCfg !== 'object') return;
+      const mergedEducMaster = mergeEducMasterConfigs(
+        loadEducMasterVaultLocal(currentSchoolId),
+        remoteCfg as EducMasterConfig
+      );
+      if (!mergedEducMaster || !hasEducMasterData(mergedEducMaster)) return;
+
+      writeEducMasterVaultLocal(currentSchoolId, mergedEducMaster);
+
+      setSettings(prev => {
+        const nextEducMaster = mergeEducMasterConfigs(prev.educMaster, mergedEducMaster);
+        if (JSON.stringify(prev.educMaster) === JSON.stringify(nextEducMaster)) return prev;
+        isRemoteUpdateRef.current['SETTINGS'] = true;
+        const next = { ...prev, educMaster: nextEducMaster };
+        try {
+          localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_DATA_${currentSchoolId}_SETTINGS`, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+
+      setSchools(prev => {
+        let changed = false;
+        const updated = prev.map(sch => {
+          if (sch.id === currentSchoolId) {
+            const nextEducMaster = mergeEducMasterConfigs(sch.educMaster, mergedEducMaster);
+            if (JSON.stringify(sch.educMaster) !== JSON.stringify(nextEducMaster)) {
+              changed = true;
+              return { ...sch, educMaster: nextEducMaster };
+            }
+          }
+          return sch;
+        });
+        if (!changed) return prev;
+        isRemoteUpdateRef.current['SCHOOLS_REGISTRY'] = true;
+        try {
+          localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_SCHOOLS_REGISTRY`, JSON.stringify(updated));
+        } catch {}
+        return updated;
+      });
+    };
+
+    loadFromCloud(currentSchoolId, 'EDUCMASTER')
+      .then(async (remoteCfg) => {
+        let resolved = remoteCfg;
+        if (!resolved && (currentSchoolId === 'sch-temple' || currentSchoolId === 'sch-1786960279353')) {
+          const altId = currentSchoolId === 'sch-temple' ? 'sch-1786960279353' : 'sch-temple';
+          try {
+            resolved = await loadFromCloud(altId, 'EDUCMASTER');
+          } catch {}
+        }
+        hasLoadedCloudRef.current['EDUCMASTER'] = true;
+        if (resolved && hasEducMasterData(resolved as EducMasterConfig)) {
+          applyRemoteEducMasterVault(resolved);
+        } else {
+          const localVault = loadEducMasterVaultLocal(currentSchoolId);
+          if (localVault && hasEducMasterData(localVault)) {
+            syncEducMasterVaultToCloud(currentSchoolId, localVault);
+          }
+        }
+      })
+      .catch(() => {
+        hasLoadedCloudRef.current['EDUCMASTER'] = true;
+      });
+
+    unsubs.push(
+      subscribeToCloud(currentSchoolId, 'EDUCMASTER', (remoteCfg) => {
+        if (Date.now() - (lastLocalMutationAtRef.current['EDUCMASTER'] || 0) < 3500) {
+          return;
+        }
+        hasLoadedCloudRef.current['EDUCMASTER'] = true;
+        applyRemoteEducMasterVault(remoteCfg);
+      })
+    );
+
     handleCloudUpdate('CLASSES', setClasses);
     handleCloudUpdate('STUDENTS', setStudents);
     handleCloudUpdate('TEACHERS', setTeachers);
@@ -2133,7 +2452,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       currentTrimester: targetSchool.currentTrimester,
       currency: targetSchool.currency,
       accessPassword: targetSchool.accessPassword || '12345678',
-      staffRolePermissions: targetSchool.staffRolePermissions || defaultStaffRolePermissions
+      staffRolePermissions: targetSchool.staffRolePermissions || defaultStaffRolePermissions,
+      educMaster: targetSchool.educMaster
     });
 
     const activeName = (loadedSettings.schoolName && loadedSettings.schoolName !== 'GESTIONNAIRE SCOLAIRE')
@@ -2141,13 +2461,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       : targetSchool.name;
 
     const initialRoles = loadedSettings.staffRolePermissions || targetSchool.staffRolePermissions || defaultStaffRolePermissions;
+    const resolvedEducMaster = mergeEducMasterConfigs(
+      mergeEducMasterConfigs(loadEducMasterVaultLocal(targetSchool.id), targetSchool.educMaster),
+      loadedSettings.educMaster
+    );
 
     setSettings({
       ...loadedSettings,
       schoolName: cleanSchoolName(activeName),
       motto: cleanMotto(loadedSettings.motto || targetSchool.motto),
       staffRolePermissions: initialRoles,
-      accessPassword: loadedSettings.accessPassword || targetSchool.accessPassword || '12345678'
+      accessPassword: loadedSettings.accessPassword || targetSchool.accessPassword || '12345678',
+      educMaster: resolvedEducMaster
     });
 
     setCurrentUser(prev => ({
@@ -2156,17 +2481,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
 
     setClasses(getTargetScoped('CLASSES', initialClasses));
-    const nextStudents = getTargetScoped('STUDENTS', initialStudents);
-    studentsRef.current = nextStudents;
-    setStudents(nextStudents);
-    setTeachers(getTargetScoped('TEACHERS', initialTeachers));
-    setSubjects(ensurePrimaryAndMaternelleSubjects(getTargetScoped('SUBJECTS', initialSubjects), targetSchoolId));
     const nextGrades = mergeProtectedGrades(
       getTargetScoped('GRADES', initialGrades),
       loadPermanentGradeVault(targetSchoolId)
     );
     gradesRef.current = nextGrades;
     setGrades(nextGrades);
+    const { students: dedupedNextStudents } = deduplicateStudentsWithRemap(
+      getTargetScoped('STUDENTS', initialStudents),
+      nextGrades
+    );
+    studentsRef.current = dedupedNextStudents;
+    setStudents(dedupedNextStudents);
+    setTeachers(getTargetScoped('TEACHERS', initialTeachers));
+    setSubjects(ensurePrimaryAndMaternelleSubjects(getTargetScoped('SUBJECTS', initialSubjects), targetSchoolId));
     setPayments(getTargetScoped('PAYMENTS', initialPayments));
     setExpenses(getTargetScoped('EXPENSES', initialExpenses));
     setAttendance(getTargetScoped('ATTENDANCE', initialAttendance));
@@ -2201,6 +2529,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_DATA_${currentSchoolId}_SETTINGS`, JSON.stringify(settings));
+    if (hasEducMasterData(settings.educMaster)) {
+      writeEducMasterVaultLocal(currentSchoolId, settings.educMaster);
+    }
     if (settings.darkMode) {
       document.documentElement.classList.add('dark');
     } else {
@@ -2210,7 +2541,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       isRemoteUpdateRef.current['SETTINGS'] = false;
       return;
     }
+    // CRITICAL: NEVER push local default SETTINGS to Cloud before Cloud SETTINGS have loaded
+    // (prevents Directeur / Secrétaire fresh links from erasing Censeur's saved EducMaster links!)
+    if (!hasLoadedCloudRef.current['SETTINGS']) return;
     syncToCloud(currentSchoolId, 'SETTINGS', settings);
+    if (currentSchoolId === 'sch-temple') syncToCloud('sch-1786960279353', 'SETTINGS', settings);
+    if (currentSchoolId === 'sch-1786960279353') syncToCloud('sch-temple', 'SETTINGS', settings);
   }, [settings, currentSchoolId]);
 
   useEffect(() => {
@@ -2776,7 +3112,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_SCHOOLS_REGISTRY`, JSON.stringify(updatedList));
-      syncSchoolsRegistryToCloud(updatedList);
+      // Only push registry to cloud if cloud registry has already loaded (prevents fresh role links from overwriting cloud registry)
+      if (hasLoadedSchoolsRegistryRef.current) {
+        syncSchoolsRegistryToCloud(updatedList);
+      } else {
+        isRemoteUpdateRef.current['SCHOOLS_REGISTRY'] = true;
+      }
       return updatedList;
     });
 
@@ -2800,9 +3141,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_DATA_${schoolId}_PAYMENTS`, JSON.stringify(initialPayments));
     }
 
-    // Write target school's scoped SETTINGS to localStorage immediately
+    // Write target school's scoped SETTINGS to localStorage locally WITHOUT overwriting Cloud SETTINGS
     const savedSettingsRaw = localStorage.getItem(`${LOCAL_STORAGE_KEY_PREFIX}_DATA_${schoolId}_SETTINGS`);
     const existingSettings = savedSettingsRaw ? JSON.parse(savedSettingsRaw) : {};
+    const preservedEducMaster = mergeEducMasterConfigs(
+      loadEducMasterVaultLocal(schoolId),
+      existingSettings.educMaster
+    );
     const updatedSettings = {
       ...initialSettings,
       ...existingSettings,
@@ -2810,18 +3155,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       city: meta?.city || existingSettings.city || 'Cotonou',
       directorName: meta?.directorName || existingSettings.directorName || 'M. le Directeur',
       phone: meta?.phone || existingSettings.phone || '+229 97 00 00 00',
-      accessPassword: meta?.pwd || existingSettings.accessPassword || '12345678'
+      accessPassword: meta?.pwd || existingSettings.accessPassword || '12345678',
+      educMaster: preservedEducMaster
     };
     localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_DATA_${schoolId}_SETTINGS`, JSON.stringify(updatedSettings));
 
     if (currentSchoolId === schoolId) {
-      updateSettings({
+      isRemoteUpdateRef.current['SETTINGS'] = true;
+      setSettings(prev => ({
+        ...prev,
         schoolName: updatedSettings.schoolName,
         directorName: updatedSettings.directorName,
         city: updatedSettings.city,
         phone: updatedSettings.phone,
-        accessPassword: updatedSettings.accessPassword
-      });
+        accessPassword: updatedSettings.accessPassword,
+        educMaster: mergeEducMasterConfigs(preservedEducMaster, prev.educMaster)
+      }));
     }
 
     // Only unlock if not blocked!
@@ -2910,22 +3259,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateSettings = (newSet: Partial<SchoolSettings>) => {
+    lastLocalMutationAtRef.current['SETTINGS'] = Date.now();
+    hasLoadedCloudRef.current['SETTINGS'] = true;
+
     setSettings(prev => {
       const targetLogo = newSet.logoUrl || (newSet.examHeaderUrl ? newSet.examHeaderUrl : prev.logoUrl);
       const targetExamHeader = newSet.examHeaderUrl || (newSet.logoUrl ? newSet.logoUrl : prev.examHeaderUrl);
+      const resolvedEducMaster =
+        newSet.educMaster !== undefined
+          ? newSet.educMaster
+          : mergeEducMasterConfigs(loadEducMasterVaultLocal(currentSchoolId), prev.educMaster);
 
-      const next = { 
+      const next: SchoolSettings = { 
         ...prev, 
         ...newSet,
         logoUrl: targetLogo,
-        examHeaderUrl: targetExamHeader
+        examHeaderUrl: targetExamHeader,
+        educMaster: resolvedEducMaster
       };
 
-      // Save directly to localStorage for current school
+      // Save directly to localStorage and Cloud for current school + Temple alias
       localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_DATA_${currentSchoolId}_SETTINGS`, JSON.stringify(next));
       syncToCloud(currentSchoolId, 'SETTINGS', next);
+      if (currentSchoolId === 'sch-temple') syncToCloud('sch-1786960279353', 'SETTINGS', next);
+      if (currentSchoolId === 'sch-1786960279353') syncToCloud('sch-temple', 'SETTINGS', next);
 
-      // Keep school registry synchronized with new logo, name, motto, signature, etc.
+      // Dedicated isolated Cloud Vault sync for EducMaster links so all roles stay permanently locked in sync
+      if (newSet.educMaster !== undefined) {
+        syncEducMasterVaultToCloud(currentSchoolId, newSet.educMaster);
+      } else if (resolvedEducMaster && hasEducMasterData(resolvedEducMaster)) {
+        writeEducMasterVaultLocal(currentSchoolId, resolvedEducMaster);
+      }
+
+      // Keep school registry synchronized with new logo, name, motto, signature, EducMaster, etc.
       setSchools(sPrev => {
         const updated = sPrev.map(sch => {
           if (sch.id === currentSchoolId) {
@@ -2936,13 +3302,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               logoUrl: targetLogo || sch.logoUrl,
               signatureUrl: newSet.signatureUrl || sch.signatureUrl,
               staffRolePermissions: newSet.staffRolePermissions || sch.staffRolePermissions,
-              educMaster: newSet.educMaster ?? sch.educMaster
+              educMaster: newSet.educMaster !== undefined ? newSet.educMaster : (resolvedEducMaster ?? sch.educMaster)
             };
           }
           return sch;
         });
         localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_SCHOOLS_REGISTRY`, JSON.stringify(updated));
-        syncSchoolsRegistryToCloud(updated);
+        if (hasLoadedSchoolsRegistryRef.current) {
+          syncSchoolsRegistryToCloud(updated);
+        }
         return updated;
       });
 
@@ -2994,8 +3362,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       registrationNumber: regNum
     };
     
+    lastLocalMutationAtRef.current['STUDENTS'] = Date.now();
+    hasLoadedCloudRef.current['STUDENTS'] = true;
     setStudents(prev => {
-      const updated = [...prev, newStudent];
+      const { students: updated } = deduplicateStudentsWithRemap([...prev, newStudent], gradesRef.current);
+      studentsRef.current = updated;
       syncToCloud(currentSchoolId, 'STUDENTS', updated);
       if (currentSchoolId === 'sch-temple') syncToCloud('sch-1786960279353', 'STUDENTS', updated);
       if (currentSchoolId === 'sch-1786960279353') syncToCloud('sch-temple', 'STUDENTS', updated);
@@ -3022,7 +3393,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addBulkStudents = (stdsData: (Omit<Student, 'id' | 'registrationNumber'> & { registrationNumber?: string })[]): Student[] => {
     const year = settings.academicYear.split('-')[0];
     const existingList = studentsRef.current;
-    const replacedMap = new Map<string, string>();
+    const replacedMap = new Map<string, { registrationNumber?: string; photoUrl?: string }>();
     const created: Student[] = [];
     const classCountAdditions: Record<string, number> = {};
 
@@ -3045,8 +3416,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
 
       if (matchedExisting) {
-        if (rawProvidedRegNum) {
-          replacedMap.set(matchedExisting.id, rawProvidedRegNum);
+        const hasCustomUploadedPhoto = Boolean(stdData.photoUrl && stdData.photoUrl.startsWith('data:image/'));
+        if (rawProvidedRegNum || hasCustomUploadedPhoto) {
+          const prevPatch = replacedMap.get(matchedExisting.id) || {};
+          replacedMap.set(matchedExisting.id, {
+            ...prevPatch,
+            ...(rawProvidedRegNum ? { registrationNumber: rawProvidedRegNum } : {}),
+            ...(hasCustomUploadedPhoto ? { photoUrl: stdData.photoUrl } : {})
+          });
         }
         return;
       }
@@ -3072,16 +3449,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const updatedExisting = existingList
       .filter(s => replacedMap.has(s.id))
-      .map(s => ({ ...s, registrationNumber: replacedMap.get(s.id)! }));
+      .map(s => ({ ...s, ...replacedMap.get(s.id)! }));
 
     if (replacedMap.size === 0 && created.length === 0) {
       return [];
     }
 
+    lastLocalMutationAtRef.current['STUDENTS'] = Date.now();
+    hasLoadedCloudRef.current['STUDENTS'] = true;
+
     setStudents(prev => {
-      const updated = prev
-        .map(s => (replacedMap.has(s.id) ? { ...s, registrationNumber: replacedMap.get(s.id)! } : s))
+      const rawUpdated = prev
+        .map(s => (replacedMap.has(s.id) ? { ...s, ...replacedMap.get(s.id)! } : s))
         .concat(created);
+      const { students: updated, idRemap } = deduplicateStudentsWithRemap(rawUpdated, gradesRef.current);
+      if (idRemap.size > 0) {
+        remapGradesForDedupedStudents(currentSchoolId, idRemap);
+      }
       studentsRef.current = updated;
       syncToCloud(currentSchoolId, 'STUDENTS', updated);
       if (currentSchoolId === 'sch-temple') syncToCloud('sch-1786960279353', 'STUDENTS', updated);
@@ -3115,6 +3499,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateStudent = (id: string, std: Partial<Student>) => {
+    lastLocalMutationAtRef.current['STUDENTS'] = Date.now();
+    hasLoadedCloudRef.current['STUDENTS'] = true;
     setStudents(prev => {
       const oldStudent = prev.find(s => s.id === id);
       if (oldStudent && std.classId && std.classId !== oldStudent.classId) {
@@ -3130,7 +3516,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return updatedCls;
         });
       }
-      const updated = prev.map(s => s.id === id ? { ...s, ...std } : s);
+      const updated = sortStudentsAlphabetically(
+        prev.map(s => (s.id === id ? { ...s, ...std } : s))
+      );
+      studentsRef.current = updated;
       syncToCloud(currentSchoolId, 'STUDENTS', updated);
       if (currentSchoolId === 'sch-temple') syncToCloud('sch-1786960279353', 'STUDENTS', updated);
       if (currentSchoolId === 'sch-1786960279353') syncToCloud('sch-temple', 'STUDENTS', updated);
@@ -3145,6 +3534,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteStudent = (id: string) => {
+    lastLocalMutationAtRef.current['STUDENTS'] = Date.now();
+    hasLoadedCloudRef.current['STUDENTS'] = true;
     const std = students.find(s => s.id === id);
     if (std) {
       setClasses(prev => {
@@ -3157,6 +3548,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     setStudents(prev => {
       const updated = prev.filter(s => s.id !== id);
+      studentsRef.current = updated;
       syncToCloud(currentSchoolId, 'STUDENTS', updated);
       if (currentSchoolId === 'sch-temple') syncToCloud('sch-1786960279353', 'STUDENTS', updated);
       if (currentSchoolId === 'sch-1786960279353') syncToCloud('sch-temple', 'STUDENTS', updated);
@@ -3172,6 +3564,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteMultipleStudents = (ids: string[]) => {
     if (!ids || ids.length === 0) return;
+    lastLocalMutationAtRef.current['STUDENTS'] = Date.now();
+    hasLoadedCloudRef.current['STUDENTS'] = true;
     const idSet = new Set(ids);
     const toDelete = students.filter(s => idSet.has(s.id));
     if (toDelete.length === 0) return;
@@ -3198,6 +3592,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setStudents(prev => {
       const updated = prev.filter(s => !idSet.has(s.id));
+      studentsRef.current = updated;
       syncToCloud(currentSchoolId, 'STUDENTS', updated);
       if (currentSchoolId === 'sch-temple') syncToCloud('sch-1786960279353', 'STUDENTS', updated);
       if (currentSchoolId === 'sch-1786960279353') syncToCloud('sch-temple', 'STUDENTS', updated);
@@ -3262,21 +3657,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // 4. Initial default students
     sources.push(initialStudents);
 
-    // Merge into unique set preserving all enrolled students
-    const studentMap = new Map<string, Student>();
-    students.forEach(s => { if (s && s.id) studentMap.set(s.id, s); });
+    // Merge into unique deduplicated set preserving all enrolled students & their grades
+    const combinedRaw: Student[] = [...students];
     sources.forEach(list => {
       if (Array.isArray(list)) {
         list.forEach(s => {
-          if (s && s.id && !studentMap.has(s.id)) {
-            studentMap.set(s.id, s);
-          }
+          if (s && s.id) combinedRaw.push(s);
         });
       }
     });
 
-    const merged = Array.from(studentMap.values());
+    const { students: merged, idRemap } = deduplicateStudentsWithRemap(combinedRaw, gradesRef.current);
+    if (idRemap.size > 0) {
+      remapGradesForDedupedStudents(currentSchoolId, idRemap);
+    }
     if (merged.length > 0) {
+      lastLocalMutationAtRef.current['STUDENTS'] = Date.now();
+      hasLoadedCloudRef.current['STUDENTS'] = true;
+      studentsRef.current = merged;
       setStudents(merged);
       localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}_DATA_${currentSchoolId}_STUDENTS`, JSON.stringify(merged));
       localStorage.setItem(`GESTIONNAIRE_PERMANENT_BACKUP_${currentSchoolId}_STUDENTS`, JSON.stringify(merged));
@@ -3290,7 +3688,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return {
         success: true,
         count: merged.length,
-        message: `Restauration réussie : ${merged.length} élèves conservés et synchronisés pour le Directeur, la Secrétaire et le Censeur.`
+        message: `Restauration réussie : ${merged.length} élèves uniques conservés et synchronisés pour le Directeur, la Secrétaire et le Censeur.`
       };
     }
 

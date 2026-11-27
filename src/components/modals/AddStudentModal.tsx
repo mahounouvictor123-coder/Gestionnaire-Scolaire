@@ -647,9 +647,14 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({
               
               {/* PHOTO PICKER / CAMERA / UPLOAD COMPONENT */}
               <div className="space-y-1.5">
-                <label className="block text-xs font-black uppercase text-slate-700 dark:text-slate-300">
-                  3. Photo d'Identité de l'Élève *
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <label className="block text-xs font-black uppercase text-slate-700 dark:text-slate-300">
+                    3. Photo d'Identité de l'Élève *
+                  </label>
+                  <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
+                    S'affiche directement en haut à droite sur le bulletin du collège
+                  </span>
+                </div>
                 <StudentPhotoPicker
                   photoUrl={photoUrl}
                   onChange={(newUrl) => {

@@ -1,5 +1,14 @@
 import { Student, Grade, Subject, BulletinTemplate, SchoolClass, CouncilDecisionData } from '../types';
-import { getClassSection, isEspagnolSubject, isPrimaryClass, isSixthOrFifthClass, isSubjectForClass } from './schoolUtils';
+import {
+  compareStudentsAlphabetically,
+  deduplicateStudentsWithRemap,
+  getClassSection,
+  isEspagnolSubject,
+  isPrimaryClass,
+  isSixthOrFifthClass,
+  isSubjectForClass,
+  sortStudentsAlphabetically
+} from './schoolUtils';
 
 export interface SubjectResult {
   subject: Subject;
@@ -419,8 +428,15 @@ export function calculateClassRanks(
     };
   }
 
+  const { students: rawDedupedStudents, idRemap } = deduplicateStudentsWithRemap(students, grades);
+  const dedupedStudents = sortStudentsAlphabetically(rawDedupedStudents);
+  const effectiveGrades =
+    idRemap.size > 0
+      ? grades.map(g => (idRemap.has(g.studentId) ? { ...g, studentId: idRemap.get(g.studentId)! } : g))
+      : grades;
+
   // Référence de la classe pour déterminer la section (schoolClass ou premier élève)
-  const classRef = schoolClass || students[0];
+  const classRef = schoolClass || dedupedStudents[0];
 
   const isExcludedInClass = (s: Subject) => isSixthOrFifthClass(classRef) && isEspagnolSubject(s);
 
@@ -429,9 +445,9 @@ export function calculateClassRanks(
   const relevantSubjects = subjects.filter(sbj => isSubjectForClass(sbj, classRef, subjects) && !isExcludedInClass(sbj));
 
   // Always include any subjects that have registered grades for these students (except excluded subjects like Espagnol in 6e/5e)
-  const studentIdsSet = new Set(students.map(s => s.id));
+  const studentIdsSet = new Set(dedupedStudents.map(s => s.id));
   const gradedSubjectIds = new Set(
-    grades
+    effectiveGrades
       .filter(g => studentIdsSet.has(g.studentId) && Number(g.trimester) === Number(trimester))
       .map(g => g.subjectId)
   );
@@ -450,8 +466,8 @@ export function calculateClassRanks(
     : deduplicatedSubjects;
 
   // 1. Calculate for each student
-  const rawResults = students.map(student => {
-    const studentGrades = grades.filter(g => g.studentId === student.id && Number(g.trimester) === Number(trimester));
+  const rawResults = dedupedStudents.map(student => {
+    const studentGrades = effectiveGrades.filter(g => g.studentId === student.id && Number(g.trimester) === Number(trimester));
     
     // Evaluate for each subject relevant to student - KEEP ALL subjects defined by the school
     const subjectResults = activeSubjects.map(sbj => {
@@ -503,8 +519,12 @@ export function calculateClassRanks(
     };
   });
 
-  // 2. Sort descending by overallAverage
-  const sorted = [...rawResults].sort((a, b) => b.overallAverage - a.overallAverage);
+  // 2. Sort descending by overallAverage, with alphabetical tie-break (Nom puis Prénoms)
+  const sorted = [...rawResults].sort((a, b) => {
+    const diff = b.overallAverage - a.overallAverage;
+    if (Math.abs(diff) >= 0.001) return diff;
+    return compareStudentsAlphabetically(a.student, b.student);
+  });
 
   // 3. Assign Ranks (1er, 2ème, 3ème, ex-aequo...)
   let currentRank = 1;

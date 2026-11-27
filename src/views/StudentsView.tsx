@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../lib/store';
 import { SchoolLevel, Student } from '../types';
+import { sortStudentsAlphabetically } from '../lib/schoolUtils';
 import { AddStudentModal } from '../components/modals/AddStudentModal';
 import { EditStudentModal } from '../components/modals/EditStudentModal';
 import { PrintStudentCardModal } from '../components/modals/PrintStudentCardModal';
@@ -99,21 +100,23 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onNavigateToScanRost
     return c.level === selectedLevelFilter;
   });
 
-  // Filter students
-  const filteredStudents = students.filter(std => {
-    const matchesSearch =
-      std.firstName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      std.lastName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      std.registrationNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      std.parentName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      std.parentPhone.includes(searchTerm);
+  // Filter & sort students strictly alphabetically (A -> Z)
+  const filteredStudents = sortStudentsAlphabetically(
+    students.filter(std => {
+      const matchesSearch =
+        std.firstName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        std.lastName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        std.registrationNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        std.parentName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        std.parentPhone.includes(searchTerm);
 
-    const matchesLevel = selectedLevelFilter === 'ALL' || std.level === selectedLevelFilter;
-    const matchesClass = selectedClassFilter === 'ALL' || std.classId === selectedClassFilter;
-    const matchesActiveApp = !showActiveAppOnly || isParentActive(std.parentPhone);
+      const matchesLevel = selectedLevelFilter === 'ALL' || std.level === selectedLevelFilter;
+      const matchesClass = selectedClassFilter === 'ALL' || std.classId === selectedClassFilter;
+      const matchesActiveApp = !showActiveAppOnly || isParentActive(std.parentPhone);
 
-    return matchesSearch && matchesLevel && matchesClass && matchesActiveApp;
-  });
+      return matchesSearch && matchesLevel && matchesClass && matchesActiveApp;
+    })
+  );
 
   // Multi-selection handlers
   const handleToggleSelectStudent = (id: string) => {
@@ -234,7 +237,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onNavigateToScanRost
       return;
     }
     const headers = ["Matricule", "Nom", "Prénom", "Classe", "Niveau", "Genre", "Date de naissance", "Parent", "Téléphone Parent", "Statut"];
-    const rows = students.map(s => {
+    const rows = sortStudentsAlphabetically(students).map(s => {
       const cls = classes.find(c => c.id === s.classId)?.name || s.classId;
       return [
         `"${s.registrationNumber || ''}"`,

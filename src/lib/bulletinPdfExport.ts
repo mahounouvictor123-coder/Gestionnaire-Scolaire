@@ -8,7 +8,7 @@ import {
   getCouncilDecisionMentions,
   mergeCouncilDecision
 } from './gradingUtils';
-import { getCleanStudentNames, getStudentRepeaterStatus } from './schoolUtils';
+import { getCleanStudentNames, getStudentRepeaterStatus, getClassSection } from './schoolUtils';
 
 export interface BulletinPdfOptions {
   studentRank: StudentRankResult;
@@ -20,6 +20,7 @@ export interface BulletinPdfOptions {
   template?: BulletinTemplate;
   showSignature?: boolean;
   logoDataUrl?: string;
+  studentPhotoDataUrl?: string | null;
 }
 
 /**
@@ -152,10 +153,12 @@ export function addBulletinPageToPdf(
     trimester,
     template,
     showSignature = true,
-    logoDataUrl
+    logoDataUrl,
+    studentPhotoDataUrl
   } = options;
 
   const student = studentRank.student;
+  const isCollegeBulletin = getClassSection(schoolClass || student) === 'COLLEGE';
   const schoolName = cleanText((settings.schoolName && settings.schoolName !== 'GESTIONNAIRE SCOLAIRE') ? settings.schoolName : (school?.name || 'COMPLEXE SCOLAIRE LE TEMPLE DU SAVOIR'));
   const motto = cleanText(school?.motto || settings.motto || 'SAVOIR - AGIR - ETRE - FAIRE');
   const arrêté = cleanText(school?.officialCode || 'Arr: 417/MESFTPRIJ/DC/SGM/DESG/DEP/DPP/SGSI/SA du 05/12/2014');
@@ -181,20 +184,22 @@ export function addBulletinPageToPdf(
   doc.restoreGraphicsState();
 
   // 2. Official Header (République du Bénin & Ministère & Complexe Scolaire)
-  // Left: Circular Logo box
-  const logoBoxWidth = 32;
-  const headerCenterWidth = contentWidth - logoBoxWidth;
+  // Left: Circular Logo box | Right (Collège): Student identity photo
+  const logoBoxWidth = isCollegeBulletin ? 30 : 32;
+  const photoBoxWidth = isCollegeBulletin ? 26 : 0;
+  const headerCenterWidth = contentWidth - logoBoxWidth - photoBoxWidth;
 
-  const logoX = margin + 5;
+  const logoSize = isCollegeBulletin ? 20.5 : 22;
+  const logoX = margin + (logoBoxWidth - logoSize) / 2;
   const logoY = margin + 2;
-  const logoSize = 22;
 
   if (logoDataUrl) {
+    const logoFormat = logoDataUrl.startsWith('data:image/jpeg') || logoDataUrl.startsWith('data:image/jpg') ? 'JPEG' : 'PNG';
     try {
-      doc.addImage(logoDataUrl, 'PNG', logoX, logoY, logoSize, logoSize, undefined, 'FAST');
+      doc.addImage(logoDataUrl, logoFormat, logoX, logoY, logoSize, logoSize, undefined, 'FAST');
     } catch {
       try {
-        doc.addImage(logoDataUrl, 'JPEG', logoX, logoY, logoSize, logoSize, undefined, 'FAST');
+        doc.addImage(logoDataUrl, logoFormat === 'PNG' ? 'JPEG' : 'PNG', logoX, logoY, logoSize, logoSize, undefined, 'FAST');
       } catch (err) {
         console.warn('Failed to embed logo into PDF:', err);
       }
@@ -206,15 +211,66 @@ export function addBulletinPageToPdf(
   doc.setLineWidth(0.35);
   doc.circle(logoX + (logoSize / 2), logoY + (logoSize / 2), (logoSize / 2) + 0.3, 'S');
 
-  doc.setFontSize(5.2);
+  doc.setFontSize(5.0);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(51, 65, 85);
-  doc.text(motto, margin + 16, margin + 26.5, { align: 'center', maxWidth: logoBoxWidth - 2 });
+  doc.text(motto, margin + (logoBoxWidth / 2), margin + 25.8, { align: 'center', maxWidth: logoBoxWidth - 1.5 });
 
-  doc.setFontSize(4.8);
+  doc.setFontSize(4.6);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(100, 116, 139);
-  doc.text('DISCIPLINE • TRAVAIL • SUCCÈS', margin + 16, margin + 29.8, { align: 'center' });
+  doc.text('DISCIPLINE • TRAVAIL • SUCCÈS', margin + (logoBoxWidth / 2), margin + 29.5, { align: 'center' });
+
+  // Right (Collège): Student identity photo box in top-right corner
+  if (isCollegeBulletin) {
+    const photoW = 22.5;
+    const photoH = 27;
+    const photoX = pageWidth - margin - photoW;
+    const photoY = margin + 1.5;
+
+    // Light background inside frame
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.45);
+    doc.rect(photoX, photoY, photoW, photoH, 'FD');
+
+    let photoEmbedded = false;
+    if (studentPhotoDataUrl && studentPhotoDataUrl.startsWith('data:image/')) {
+      const photoFormat =
+        studentPhotoDataUrl.startsWith('data:image/png')
+          ? 'PNG'
+          : studentPhotoDataUrl.startsWith('data:image/webp')
+          ? 'WEBP'
+          : 'JPEG';
+      try {
+        doc.addImage(studentPhotoDataUrl, photoFormat, photoX + 0.6, photoY + 0.6, photoW - 1.2, photoH - 1.2, undefined, 'FAST');
+        photoEmbedded = true;
+      } catch {
+        try {
+          const fallbackFormat = photoFormat === 'JPEG' ? 'PNG' : 'JPEG';
+          doc.addImage(studentPhotoDataUrl, fallbackFormat, photoX + 0.6, photoY + 0.6, photoW - 1.2, photoH - 1.2, undefined, 'FAST');
+          photoEmbedded = true;
+        } catch (err) {
+          console.warn('Failed to embed student photo into PDF:', err);
+        }
+      }
+    }
+
+    if (!photoEmbedded) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6);
+      doc.setTextColor(100, 116, 139);
+      doc.text('PHOTO', photoX + (photoW / 2), photoY + (photoH / 2) - 1, { align: 'center' });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(5.5);
+      doc.text('ÉLÈVE', photoX + (photoW / 2), photoY + (photoH / 2) + 2.5, { align: 'center' });
+    }
+
+    // Crisp outer frame redraw so border sits neatly over image edges
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.45);
+    doc.rect(photoX, photoY, photoW, photoH, 'S');
+  }
 
   // Center: Header Texts
   const headerCenterX = margin + logoBoxWidth + (headerCenterWidth / 2);
@@ -232,21 +288,21 @@ export function addBulletinPageToPdf(
   doc.text('************', headerCenterX, curY, { align: 'center' });
   curY += 3;
 
-  doc.setFontSize(6.5);
+  doc.setFontSize(isCollegeBulletin ? 6.1 : 6.5);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(30, 41, 59);
   doc.text(
     'Ministère des Enseignements Secondaire, Technique et de la Formation Professionnelle,',
     headerCenterX,
     curY,
-    { align: 'center' }
+    { align: 'center', maxWidth: headerCenterWidth - 2 }
   );
   curY += 2.5;
   doc.text(
     "de la Reconversion et de l'Insertion des Jeunes",
     headerCenterX,
     curY,
-    { align: 'center' }
+    { align: 'center', maxWidth: headerCenterWidth - 2 }
   );
   curY += 3;
 
@@ -257,15 +313,15 @@ export function addBulletinPageToPdf(
   curY += 3.5;
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
+  doc.setFontSize(isCollegeBulletin ? 10.2 : 11);
   doc.setTextColor(15, 23, 42);
-  doc.text(schoolName.toUpperCase(), headerCenterX, curY, { align: 'center' });
+  doc.text(schoolName.toUpperCase(), headerCenterX, curY, { align: 'center', maxWidth: headerCenterWidth - 2 });
   curY += 3;
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6.5);
+  doc.setFontSize(6.3);
   doc.setTextColor(71, 85, 105);
-  doc.text(arrêté, headerCenterX, curY, { align: 'center' });
+  doc.text(arrêté, headerCenterX, curY, { align: 'center', maxWidth: headerCenterWidth - 2 });
   curY += 2.8;
 
   doc.setFont('helvetica', 'bold');
@@ -278,7 +334,7 @@ export function addBulletinPageToPdf(
   doc.setFontSize(6.5);
   doc.setTextColor(71, 85, 105);
   doc.text(`Tél: ${phone}`, headerCenterX, curY, { align: 'center' });
-  curY += 3;
+  curY = Math.max(curY + 3, margin + 30.8);
 
   // Header separator line
   doc.setDrawColor(30, 41, 59);
@@ -664,13 +720,19 @@ export async function downloadSingleBulletinPdf(options: BulletinPdfOptions): Pr
     logoDataUrl = (await loadImageAsDataUrl(candidateUrl)) || generateDefaultSchoolLogo(options.school?.name || options.settings?.schoolName);
   }
 
+  const isCollegeBulletin = getClassSection(options.schoolClass || options.studentRank.student) === 'COLLEGE';
+  let studentPhotoDataUrl = options.studentPhotoDataUrl;
+  if (isCollegeBulletin && studentPhotoDataUrl === undefined) {
+    studentPhotoDataUrl = await loadImageAsDataUrl(options.studentRank.student.photoUrl);
+  }
+
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
     format: 'a4'
   });
 
-  addBulletinPageToPdf(doc, { ...options, logoDataUrl }, true);
+  addBulletinPageToPdf(doc, { ...options, logoDataUrl, studentPhotoDataUrl }, true);
 
   const studentName = cleanText(`${options.studentRank.student.lastName}_${options.studentRank.student.firstName}`)
     .replace(/\s+/g, '_')
@@ -699,6 +761,11 @@ export async function downloadClassBulletinsPdf(
   const candidateUrl = school?.logoUrl || settings?.logoUrl;
   const logoDataUrl = (await loadImageAsDataUrl(candidateUrl)) || generateDefaultSchoolLogo(school?.name || settings?.schoolName);
 
+  const isCollegeBulletin = getClassSection(schoolClass || rankings[0]?.student) === 'COLLEGE';
+  const studentPhotoDataUrls: (string | null)[] = isCollegeBulletin
+    ? await Promise.all(rankings.map(r => loadImageAsDataUrl(r.student.photoUrl)))
+    : rankings.map(() => null);
+
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -717,7 +784,8 @@ export async function downloadClassBulletinsPdf(
         trimester,
         template,
         showSignature: true,
-        logoDataUrl
+        logoDataUrl,
+        studentPhotoDataUrl: studentPhotoDataUrls[idx]
       },
       idx === 0
     );

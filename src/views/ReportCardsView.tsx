@@ -6,9 +6,12 @@ import { PrintBulletinModal } from '../components/modals/PrintBulletinModal';
 import { ScanBulletinTemplateModal } from '../components/modals/ScanBulletinTemplateModal';
 import { SchoolLogoImportModal } from '../components/modals/SchoolLogoImportModal';
 import { InsertBulletinGradesModal } from '../components/modals/InsertBulletinGradesModal';
+import { BulletinStudentPhotoModal } from '../components/modals/BulletinStudentPhotoModal';
+import { BulletinStudentPhotoFrame } from '../components/BulletinStudentPhotoFrame';
 import { InlineCoeffInput } from '../components/InlineCoeffInput';
 import { InlineGradeInput } from '../components/InlineGradeInput';
 import { downloadSingleBulletinPdf, downloadClassBulletinsPdf } from '../lib/bulletinPdfExport';
+import { downloadEducMasterClassNotesExcel } from '../lib/educMasterExcelExport';
 import { 
   calculateClassRanks, 
   defaultBulletinTemplate,
@@ -57,7 +60,9 @@ import {
   X,
   Plus,
   Save,
-  Lock
+  Lock,
+  Camera,
+  FileSpreadsheet
 } from 'lucide-react';
 
 interface ReportCardsViewProps {
@@ -102,6 +107,7 @@ export const ReportCardsView: React.FC<ReportCardsViewProps> = ({ onNavigate }) 
   const [selectedStudentForBulletin, setSelectedStudentForBulletin] = useState<Student | null>(null);
   const [isScanTemplateModalOpen, setIsScanTemplateModalOpen] = useState(false);
   const [isLogoModalOpen, setIsLogoModalOpen] = useState(false);
+  const [isStudentPhotoModalOpen, setIsStudentPhotoModalOpen] = useState(false);
   
   // Format d'affichage par défaut : RANKING_TABLE (La liste de la classe s'affiche d'abord, cliquer sur un élève affiche son bulletin)
   const [viewMode, setViewMode] = useState<'RANKING_TABLE' | 'BULLETIN_PREVIEW' | 'CARDS'>('RANKING_TABLE');
@@ -424,6 +430,16 @@ export const ReportCardsView: React.FC<ReportCardsViewProps> = ({ onNavigate }) 
     updateStudent(activeStudentForBulletin.id, { isRepeater });
   };
 
+  const isCollegeBulletin = getClassSection(selectedClass || activeStudentForBulletin) === 'COLLEGE';
+
+  const handleUpdateStudentBulletinPhoto = (studentId: string, newPhotoUrl: string) => {
+    if (!studentId || studentId === 'specimen-student') return;
+    updateStudent(studentId, { photoUrl: newPhotoUrl });
+    const displayName = `${activeStudentCleanNames.lastName || activeStudentForBulletin.lastName} ${activeStudentCleanNames.firstName || activeStudentForBulletin.firstName}`.trim();
+    setSubjectNotice(`📷 Photo d'identité de ${displayName} mise à jour et affichée directement sur le bulletin !`);
+    setTimeout(() => setSubjectNotice(null), 4000);
+  };
+
   const handleUpdateCouncilDecision = (patch: Partial<CouncilDecisionData>) => {
     if (activeStudentForBulletin.id === 'specimen-student') {
       setSpecimenCouncilOverride(prev => ({ ...prev, ...patch }));
@@ -538,6 +554,29 @@ export const ReportCardsView: React.FC<ReportCardsViewProps> = ({ onNavigate }) 
     }
   };
 
+  // Télécharger le fichier Excel EducMaster (1 feuille par matière en bas) relié directement aux bulletins de cette classe
+  const handleDownloadEducMasterExcel = () => {
+    if (!selectedClass || classStudents.length === 0) {
+      setDownloadNotice('Aucun élève dans cette classe pour générer le fichier Excel EducMaster.');
+      setTimeout(() => setDownloadNotice(null), 4000);
+      return;
+    }
+    const result = downloadEducMasterClassNotesExcel({
+      schoolClass: selectedClass,
+      students,
+      grades,
+      subjects,
+      trimester: selectedTrimester,
+      academicYear: settings.academicYear || '2025-2026',
+      schoolName: currentSchool?.name || settings.schoolName,
+      bulletinTemplate: activeTemplate
+    });
+    setDownloadNotice(
+      `📊 Fichier Excel EducMaster « ${result.filename} » téléchargé (${result.studentsCount} élèves · ${result.sheetsCount} feuilles matières reliées aux bulletins T${selectedTrimester}) !`
+    );
+    setTimeout(() => setDownloadNotice(null), 5000);
+  };
+
   // Filter archived bulletins
   const filteredArchives = archivedReportCards.filter(card => {
     const matchesSearch = card.studentName.toLowerCase().includes(archiveSearch.toLowerCase()) ||
@@ -618,6 +657,15 @@ export const ReportCardsView: React.FC<ReportCardsViewProps> = ({ onNavigate }) 
           >
             <Download className="h-4 w-4 text-amber-300" />
             <span>📥 Télécharger Bulletins Classe (PDF)</span>
+          </button>
+
+          <button
+            onClick={handleDownloadEducMasterExcel}
+            className="w-full md:w-auto px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-lg shadow-emerald-600/25 flex items-center justify-center space-x-2 transition-all shrink-0 cursor-pointer hover:scale-105 active:scale-95"
+            title="Exporter le fichier Excel EducMaster de cette classe (1 feuille par matière en bas : Matricule, Nom & Prénoms, Moy. Interro, 1er Devoir, 2e Devoir / Compo)"
+          >
+            <FileSpreadsheet className="h-4 w-4 text-emerald-100" />
+            <span>📊 Excel Notes EducMaster</span>
           </button>
 
           <button
@@ -998,6 +1046,18 @@ export const ReportCardsView: React.FC<ReportCardsViewProps> = ({ onNavigate }) 
                 <span>⚙️ Coefficients & Matières</span>
               </button>
 
+              {isCollegeBulletin && activeStudentForBulletin.id !== 'specimen-student' && (
+                <button
+                  type="button"
+                  onClick={() => setIsStudentPhotoModalOpen(true)}
+                  className="px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs flex items-center space-x-1.5 shadow-md shadow-sky-600/25 transition-all cursor-pointer"
+                  title="Importer ou modifier la photo d'identité de l'élève qui figure en haut à droite du bulletin"
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  <span>📷 Photo Élève</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setSelectedStudentForBulletin(activeStudentForBulletin)}
@@ -1052,10 +1112,16 @@ export const ReportCardsView: React.FC<ReportCardsViewProps> = ({ onNavigate }) 
             {/* Contenu du Bulletin au premier plan */}
             <div className="relative z-10">
               
-              {/* 1. EN-TÊTE OFFICIEL BÉNIN */}
-              <div className="grid grid-cols-12 gap-2 items-start border-b border-slate-800 pb-2 mb-2">
+              {/* 1. EN-TÊTE OFFICIEL BÉNIN (avec Photo de l'élève en haut à droite pour le Collège) */}
+              <div className={isCollegeBulletin
+                ? 'flex items-start justify-between gap-2 sm:gap-3 border-b border-slate-800 pb-2 mb-2'
+                : 'grid grid-cols-12 gap-2 items-start border-b border-slate-800 pb-2 mb-2'
+              }>
                 {/* Logo de l'établissement à gauche */}
-                <div className="col-span-3 flex flex-col items-center justify-center text-center">
+                <div className={isCollegeBulletin
+                  ? 'w-[105px] sm:w-[130px] shrink-0 flex flex-col items-center justify-center text-center'
+                  : 'col-span-3 flex flex-col items-center justify-center text-center'
+                }>
                   <div 
                     className="relative group cursor-pointer" 
                     onClick={() => setIsLogoModalOpen(true)}
@@ -1070,23 +1136,26 @@ export const ReportCardsView: React.FC<ReportCardsViewProps> = ({ onNavigate }) 
                       <ImageIcon className="h-2 w-2" />
                     </span>
                   </div>
-                  <p className="text-[8.5px] font-bold text-slate-700 uppercase tracking-tight mt-1 max-w-[130px] leading-tight">
+                  <p className="text-[8px] sm:text-[8.5px] font-bold text-slate-700 uppercase tracking-tight mt-1 max-w-[125px] leading-tight">
                     {previewSchoolMotto}
                   </p>
-                  <p className="text-[7.5px] text-slate-500 font-semibold tracking-tighter">
+                  <p className="text-[7px] sm:text-[7.5px] text-slate-500 font-semibold tracking-tighter">
                     DISCIPLINE • TRAVAIL • SUCCÈS
                   </p>
                 </div>
 
                 {/* Bloc Central République & Ministère & Complexe Scolaire */}
-                <div className="col-span-9 text-center space-y-0.5">
+                <div className={isCollegeBulletin
+                  ? 'flex-1 min-w-0 text-center space-y-0.5 px-1'
+                  : 'col-span-9 text-center space-y-0.5'
+                }>
                   <h2 className="text-xs sm:text-sm font-black tracking-widest uppercase text-slate-950">
                     RÉPUBLIQUE DU BÉNIN
                   </h2>
                   <div className="text-[10px] tracking-widest text-slate-600 font-serif">
                     ************
                   </div>
-                  <p className="text-[8px] sm:text-[9px] font-semibold text-slate-800 uppercase leading-snug px-2">
+                  <p className="text-[8px] sm:text-[8.5px] font-semibold text-slate-800 uppercase leading-snug px-1">
                     Ministère des Enseignements Secondaire, Technique et de la Formation Professionnelle, de la Reconversion et de l'Insertion des Jeunes
                   </p>
                   <div className="text-[10px] tracking-widest text-slate-600 font-serif">
@@ -1095,7 +1164,7 @@ export const ReportCardsView: React.FC<ReportCardsViewProps> = ({ onNavigate }) 
                   <h1 className="text-sm sm:text-base font-black uppercase text-slate-950 tracking-tight">
                     {previewSchoolNameDisplay}
                   </h1>
-                  <p className="text-[8.5px] font-bold text-slate-700">
+                  <p className="text-[8px] sm:text-[8.5px] font-bold text-slate-700">
                     {previewSchoolArrêté}
                   </p>
                   <p className="text-[9.5px] font-extrabold text-slate-900">
@@ -1105,6 +1174,20 @@ export const ReportCardsView: React.FC<ReportCardsViewProps> = ({ onNavigate }) 
                     Tél: {previewSchoolPhone}
                   </p>
                 </div>
+
+                {/* Photo d'identité de l'élève en haut à droite (Collège) */}
+                {isCollegeBulletin && (
+                  <div className="w-[82px] sm:w-[96px] shrink-0 flex flex-col items-end justify-start">
+                    <BulletinStudentPhotoFrame
+                      student={activeStudentForBulletin}
+                      isSpecimen={activeStudentForBulletin.id === 'specimen-student'}
+                      onQuickUploadPhoto={(newPhotoDataUrl) =>
+                        handleUpdateStudentBulletinPhoto(activeStudentForBulletin.id, newPhotoDataUrl)
+                      }
+                      onOpenPhotoModal={() => setIsStudentPhotoModalOpen(true)}
+                    />
+                  </div>
+                )}
               </div>
 
               {/* 2. BANDEAU TITRE DU BULLETIN */}
@@ -2372,6 +2455,14 @@ export const ReportCardsView: React.FC<ReportCardsViewProps> = ({ onNavigate }) 
           }}
         />
       )}
+
+      {/* MODAL 8: Importation / modification directe de la photo d'identité de l'élève sur le bulletin */}
+      <BulletinStudentPhotoModal
+        isOpen={isStudentPhotoModalOpen}
+        onClose={() => setIsStudentPhotoModalOpen(false)}
+        student={activeStudentForBulletin.id === 'specimen-student' ? null : activeStudentForBulletin}
+        onSavePhoto={(studentId, newPhotoUrl) => handleUpdateStudentBulletinPhoto(studentId, newPhotoUrl)}
+      />
 
     </div>
   );

@@ -35,7 +35,7 @@ import { TeacherAuthGate } from '../components/TeacherAuthGate';
 import { TeacherExamSubmissionTab } from '../components/TeacherExamSubmissionTab';
 import { TeacherQuizWeekTab } from '../components/TeacherQuizWeekTab';
 import { PrintBulletinModal } from '../components/modals/PrintBulletinModal';
-import { isPrimaryClass } from '../lib/schoolUtils';
+import { isPrimaryClass, sortStudentsAlphabetically } from '../lib/schoolUtils';
 
 interface TeacherSubAppProps {
   onReturnToPlatform?: () => void;
@@ -143,12 +143,10 @@ export const TeacherSubApp: React.FC<TeacherSubAppProps> = ({ onReturnToPlatform
   const [coefficient, setCoefficient] = useState<number>(1);
   const [maxMark, setMaxMark] = useState<number>(20);
 
-  // Active Class Students
+  // Active Class Students (sorted alphabetically by Nom then Prénoms)
   const classStudents = useMemo(() => {
     if (!selectedClassId) return [];
-    return students
-      .filter(s => s.classId === selectedClassId)
-      .sort((a, b) => a.lastName.localeCompare(b.lastName));
+    return sortStudentsAlphabetically(students.filter(s => s.classId === selectedClassId));
   }, [students, selectedClassId]);
 
   // Update coefficient when subject changes

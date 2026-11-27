@@ -206,7 +206,10 @@ export const HomeAIAssistantWidget: React.FC<HomeAIAssistantWidgetProps> = ({
         body: JSON.stringify(payload)
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Erreur serveur (${res.status})`);
+      }
 
       let responseText = data.message;
       if (!responseText && localDossier) {
@@ -238,11 +241,12 @@ export const HomeAIAssistantWidget: React.FC<HomeAIAssistantWidgetProps> = ({
           suggestedFollowUps: followUps
         }
       ]);
-    } catch (err) {
-      console.warn("AI Assistant Online Error, using local robust evaluator:", err);
-      let responseText = localDossier
-        ? localDossier.markdownOutput
-        : `J'ai recherché dans la base de données de **${settings.schoolName}** :\n\n• ${students.length} élèves inscrits\n• ${classes.length} classes\n• ${teachers.length} professeurs\n\nPrécisez le nom d'un élève (ex: *Marc Kpakpo*, *Diallo*, *Kouame*) pour afficher son dossier complet.`;
+    } catch (err: any) {
+      console.warn("AI Assistant Online Error:", err);
+      const errorMsg = `⚠️ **Service IA indisponible** : ${err?.message || 'Erreur de communication avec le serveur Gemini.'}`;
+      const responseText = localDossier
+        ? `${errorMsg}\n\n---\n${localDossier.markdownOutput}`
+        : errorMsg;
 
       setMessages(prev => [
         ...prev,
@@ -250,12 +254,7 @@ export const HomeAIAssistantWidget: React.FC<HomeAIAssistantWidgetProps> = ({
           id: aiMsgId,
           sender: 'ai',
           text: responseText,
-          dossier: localDossier,
-          suggestedFollowUps: [
-            `Donne moi les informations sur Marc kapkpo`,
-            `Notes de Marc-Aurèle Diallo`,
-            `Situation de Yasmine Kouamé`
-          ]
+          dossier: localDossier
         }
       ]);
     } finally {
